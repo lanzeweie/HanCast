@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     检查依赖 → 初始化 Python → Nuitka 构建 Sidecar → 前端构建 → Tauri 打包
-    无参数运行时进入交互式问答，带参数时直接执行（适合 CI/自动化）。
+    无参数运行时进入交互式问答（含版本号设置），带参数时直接执行（适合 CI/自动化）。
 
 .PARAMETER CleanBuildCache
     清理 Rust 编译缓存 (target/release)
@@ -158,6 +158,26 @@ if (-not $anyParam) {
     $CleanBuildCache = Ask-YesNo "清理 Rust 编译缓存 (target/release)？"
     $RebuildSidecar  = Ask-YesNo "重新构建 Python 后端？"
     $Portable        = Ask-YesNo "打包绿色版？"
+
+    # 版本号（最后一项）：显示当前版本，回车保持不变，输入则通过 npm 脚本改写并同步
+    Write-Host ""
+    $currentVersion = "$(npm run --silent version)".Trim()
+    if ($currentVersion -notmatch '^\d+\.\d+\.\d+') {
+        Write-Warn "读取当前版本失败，跳过版本号设置: $currentVersion"
+    } else {
+        Write-Host "  当前版本: $currentVersion" -ForegroundColor Cyan
+        $versionInput = "$(Read-Host '  输入新版本号后回车修改，直接回车保持不变')".Trim()
+        if ($versionInput) {
+            npm run --silent version:set -- $versionInput
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err "版本号更新失败: $versionInput"
+                exit 1
+            }
+            Write-OK "版本号已更新: $currentVersion → $versionInput"
+        } else {
+            Write-Host "  版本号保持不变: $currentVersion" -ForegroundColor DarkGray
+        }
+    }
 
     Write-Host ""
     Write-Host "  ┌─────────────────────────────────────┐" -ForegroundColor DarkGray

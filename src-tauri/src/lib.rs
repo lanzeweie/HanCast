@@ -30,10 +30,13 @@ struct WindowConfig {
 }
 
 impl Default for WindowConfig {
+    /// 无历史记录（配置文件缺失/损坏）时的哨兵值：宽高为 0。
+    /// 0 表示「从未记录过尺寸」，启动时回落到 tauri.conf 的逻辑默认尺寸；
+    /// 不能在这里写死像素值，因为不同的系统缩放档位下同一数值对应的实际大小不同。
     fn default() -> Self {
         Self {
-            width: 434.0,
-            height: 634.0,
+            width: 0.0,
+            height: 0.0,
         }
     }
 }
@@ -118,7 +121,28 @@ struct CastUrlState {
     url: Arc<Mutex<String>>,
 }
 
-/// 会话日志：每次启动写入新文件，同时输出到 stderr
+/// 应用数据目录 —— 与 Python 端 `utils/config.py`、`utils/logger.py` 使用同一处
+///
+/// Windows: %APPDATA%\HanCast
+/// macOS:   ~/Library/Application Support/HanCast
+/// Linux:   ~/.config/hancast
+///
+/// 日志、窗口尺寸等所有运行时数据都必须落在这里。
+/// 不要改用 Tauri 的 `app_data_dir()`：它会再拼一层 bundle identifier，
+/// 使同一个应用出现两套数据目录、两个 hancast.log。
+fn hancast_data_dir() -> PathBuf {
+    if cfg!(target_os = "windows") {
+        return PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("HanCast");
+    }
+
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    if cfg!(target_os = "macos") {
+        return home.join("Library").join("Application Support").join("HanCast");
+    }
+    home.join(".config").join("hancast")
+}
+
+/// 会话日志：写入与 sidecar 共用的 hancast.log，同时输出到 stderr
 struct SessionLogger {
     path: PathBuf,
 }
@@ -127,8 +151,8 @@ impl SessionLogger {
     fn new(log_dir: &std::path::Path) -> Self {
         fs::create_dir_all(log_dir).ok();
         let path = log_dir.join("hancast.log");
-        // 每次启动清空旧日志
-        fs::write(&path, "").ok();
+        // 追加写入：同一个 hancast.log 由 sidecar 的 RotatingFileHandler 一并维护，
+        // 启动时清空会抹掉 Python 侧已写入的历史日志。
         Self { path }
     }
 
@@ -523,23 +547,9 @@ async fn set_mpv_path(
 async fn export_logs(app: tauri::AppHandle) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    // 获取日志文件路径（跨平台，与 Python 后端 logger.py 一致）
-    let log_path = if cfg!(target_os = "windows") {
-        // Windows: %APPDATA%/HanCast/logs/hancast.log
-        let app_data = std::env::var("APPDATA")
-            .map_err(|_| "无法获取 APPDATA 目录".to_string())?;
-        PathBuf::from(app_data).join("HanCast").join("logs").join("hancast.log")
-    } else if cfg!(target_os = "macos") {
-        // macOS: ~/Library/Application Support/HanCast/logs/hancast.log
-        let home = std::env::var("HOME")
-            .map_err(|_| "无法获取 HOME 目录".to_string())?;
-        PathBuf::from(home).join("Library").join("Application Support").join("HanCast").join("logs").join("hancast.log")
-    } else {
-        // Linux: ~/.config/hancast/logs/hancast.log
-        let home = std::env::var("HOME")
-            .map_err(|_| "无法获取 HOME 目录".to_string())?;
-        PathBuf::from(home).join(".config").join("hancast").join("logs").join("hancast.log")
-    };
+    // 与 Python 端 utils/logger.py 指向同一个文件：
+    //   Windows: %APPDATA%\HanCast\logs\hancast.log
+    let log_path = hancast_data_dir().join("logs").join("hancast.log");
 
     if !log_path.exists() {
         return Err("日志文件不存在".to_string());
@@ -728,22 +738,13 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            // 初始化会话日志（每次启动清空旧日志）
-            let log_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("logs");
-            let logger = SessionLogger::new(&log_dir);
+            // 初始化会话日志（写入与 sidecar 共用的 %APPDATA%\HanCast\logs\hancast.log）
+            let logger = SessionLogger::new(&hancast_data_dir().join("logs"));
             logger.log("=== HanCast 启动 ===");
             app.manage(logger);
 
-            // 加载窗口配置
-            let config_path = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("window_config.json");
+            // 加载窗口配置（与 Python 端配置同目录，避免出现第二套数据目录）
+            let config_path = hancast_data_dir().join("window_config.json");
 
             let window_config_state = WindowConfigState::load(&config_path);
 
@@ -766,12 +767,20 @@ pub fn run() {
             let mut window_size_msg: Option<String> = None;
             if let Some(window) = app.get_webview_window("main") {
                 let config = window_config_state.get_config();
+                let scale = window.scale_factor().unwrap_or(1.0);
 
                 // 最小尺寸保护（防止配置丢失时窗口变成 1x1）
-                const MIN_WIDTH: u32 = 346;
-                const MIN_HEIGHT: u32 = 472;
-                let width = (config.width as u32).max(MIN_WIDTH);
-                let height = (config.height as u32).max(MIN_HEIGHT);
+                const MIN_WIDTH: u32 = 336;
+                const MIN_HEIGHT: u32 = 480;
+                // 无历史记录时回落到 tauri.conf 的逻辑默认尺寸，按当前缩放换算成物理像素，
+                // 否则在 125%/150% 缩放下窗口会比设计尺寸小一截
+                const DEFAULT_LOGICAL_WIDTH: f64 = 434.0;
+                const DEFAULT_LOGICAL_HEIGHT: f64 = 634.0;
+
+                let stored_width = if config.width > 0.0 { config.width } else { DEFAULT_LOGICAL_WIDTH * scale };
+                let stored_height = if config.height > 0.0 { config.height } else { DEFAULT_LOGICAL_HEIGHT * scale };
+                let width = (stored_width as u32).max(MIN_WIDTH);
+                let height = (stored_height as u32).max(MIN_HEIGHT);
 
                 // 设置窗口尺寸
                 let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
@@ -780,7 +789,10 @@ pub fn run() {
                 }));
 
                 // 打印窗口尺寸（启动时一次性记录）
-                let msg = format!("窗口尺寸: {}x{} px (config: {}x{}, min: {}x{})", width, height, config.width, config.height, MIN_WIDTH, MIN_HEIGHT);
+                let msg = format!(
+                    "窗口尺寸: {}x{} px (config: {}x{}, scale: {:.2}, min: {}x{})",
+                    width, height, config.width, config.height, scale, MIN_WIDTH, MIN_HEIGHT
+                );
                 let logger = app.state::<SessionLogger>();
                 logger.log(&msg);
                 window_size_msg = Some(msg);
@@ -794,10 +806,18 @@ pub fn run() {
                 window.on_window_event(move |event| {
                     match event {
                         tauri::WindowEvent::Resized(size) => {
+                            // 最小化时系统上报 0x0（Windows 的 SIZE_MINIMIZED），
+                            // 若把它钳到最小尺寸再持久化，下次启动窗口就会缩到最小尺寸；
+                            // 低于最小尺寸的同理，都不是用户拖动产生的有效尺寸。
+                            if size.width == 0 || size.height == 0 {
+                                return;
+                            }
+                            if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
+                                return;
+                            }
                             let mut config = window_config_clone.get_config();
-                            // 保存时也强制最小尺寸保护
-                            config.width = (size.width as f64).max(346.0);
-                            config.height = (size.height as f64).max(472.0);
+                            config.width = size.width as f64;
+                            config.height = size.height as f64;
                             window_config_clone.update_and_save(config);
                         }
                         // 拦截关闭请求，隐藏到托盘而不是真正关闭

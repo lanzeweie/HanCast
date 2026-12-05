@@ -486,11 +486,11 @@ class CommandHandler:
         device_id = params.get("device_id")
         if device_id and device_id in self.device_sessions:
             return self.device_sessions[device_id].get_cast_info()
-        url = self.protocol.get_state_url()
+        transport = self.protocol.get_state_transport_state()
+        url = self.protocol.get_state_url() if transport in ('PLAYING', 'PAUSED_PLAYBACK') else ''
         title = self.protocol.get_state_title()
         duration = self.protocol.get_state_duration()
         position = self.protocol.get_state_position()
-        transport = self.protocol.get_state_transport_state()
         return {
             "url": url or "",
             "title": title or "",
@@ -620,6 +620,7 @@ class CommandHandler:
             self.renderer.set_media_stop()
         self.nva_service.stop()
 
+        self.protocol.set_state_url('')
         self.protocol_mode = protocol
         device_name = self._device_name_for(protocol)
 

@@ -19,7 +19,7 @@ import time
 from email.utils import formatdate
 from lxml import etree
 from typing import Dict, List, Optional, Callable
-from .models.device import Device
+from .models.device import Device, find_avtransport_control_url
 from .protocol.nva.constants import SERVICE_TYPE as NVA_SERVICE_TYPE
 from .utils.config import DEFAULT_PROTOCOL, PROTOCOL_NVA
 
@@ -452,8 +452,12 @@ class SSDPService:
             resp = requests.get(location, timeout=5)
             resp.encoding = resp.apparent_encoding or 'utf-8'
             device = self._parse_device_description(
-                resp.text, ip, port=device_port)
+                resp.text, ip, port=device_port, location=location)
             if device:
+                if not device.control_url:
+                    # 媒体服务器、屏幕镜像、DIAL 等没有 AVTransport 服务，不能作为投屏目标
+                    logger.debug(f"Skip device without AVTransport: {device.name} ({ip})")
+                    return
                 # 检查设备是否应该被忽略（隐藏）
                 if self._should_ignore_device and self._should_ignore_device(device.id):
                     logger.debug(f"Ignoring hidden device: {device.name} ({device.id})")
@@ -600,8 +604,12 @@ class SSDPService:
             resp = requests.get(location, timeout=5)
             resp.encoding = resp.apparent_encoding or 'utf-8'
             device = self._parse_device_description(
-                resp.text, addr[0], port=device_port)
+                resp.text, addr[0], port=device_port, location=location)
             if device:
+                if not device.control_url:
+                    # 媒体服务器、屏幕镜像、DIAL 等没有 AVTransport 服务，不能作为投屏目标
+                    logger.debug(f"Skip device without AVTransport: {device.name} ({addr[0]})")
+                    return
                 # 检查设备是否应该被忽略（隐藏）
                 if self._should_ignore_device and self._should_ignore_device(device.id):
                     logger.debug(f"Ignoring hidden device: {device.name} ({device.id})")
@@ -616,7 +624,8 @@ class SSDPService:
             logger.debug(f"Failed to fetch device description: {e}")
 
     def _parse_device_description(self, xml_text: str, ip: str,
-                                  port: int = 8080) -> Optional[Device]:
+                                  port: int = 8080,
+                                  location: str = None) -> Optional[Device]:
         try:
             # 确保 XML 文本是字符串，然后编码为字节
             if isinstance(xml_text, bytes):
@@ -676,10 +685,14 @@ class SSDPService:
 
             logger.debug(f"Parsed device: {friendly_name} ({device_type}) at {ip}:{port}")
 
+            # 控制地址相对于描述文档地址解析；没有 LOCATION 时沿用旧的 /description.xml 假设
+            base_url = location or f"http://{ip}:{port}/description.xml"
             return Device(
                 id=udn, name=friendly_name, device_type=device_type,
                 ip=ip, port=port, status="online",
                 model_name=model_name, udn=udn,
+                location=location,
+                control_url=find_avtransport_control_url(root, base_url),
             )
         except Exception as e:
             logger.debug(f"XML parse error for {ip}: {e}")

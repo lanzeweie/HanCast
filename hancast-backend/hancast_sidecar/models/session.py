@@ -26,6 +26,9 @@ class DeviceCastSession:
         self.device_id = device.id
         self.protocol = DLNAProtocol()
         self.protocol.set_device(device)
+        if not self.protocol.has_control_url():
+            # 没有控制地址时所有指令都会被跳过，与其假装投屏成功不如直接报错
+            raise RuntimeError(f"Device has no DLNA control URL: {device.ip}:{device.port}")
         self.cast_state = CastState(device_id=self.device_id)
         self.media_server = media_server
 

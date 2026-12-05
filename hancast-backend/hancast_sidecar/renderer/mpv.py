@@ -54,6 +54,60 @@ if os.name == 'nt':
     _kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
 
 
+    _user32 = ctypes.WinDLL("user32")
+    _enum_windows_callback = ctypes.WINFUNCTYPE(
+        ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+    class _FlashInfo(ctypes.Structure):
+        _fields_ = [
+            ("size", ctypes.wintypes.UINT),
+            ("hwnd", ctypes.wintypes.HWND),
+            ("flags", ctypes.wintypes.DWORD),
+            ("count", ctypes.wintypes.UINT),
+            ("timeout", ctypes.wintypes.DWORD),
+        ]
+
+    _user32.EnumWindows.argtypes = [_enum_windows_callback, ctypes.wintypes.LPARAM]
+    _user32.GetWindowThreadProcessId.argtypes = [
+        ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.DWORD)]
+    _user32.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
+    _user32.GetClassNameW.argtypes = [
+        ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR, ctypes.c_int]
+    _user32.IsWindowVisible.argtypes = [ctypes.wintypes.HWND]
+    _user32.IsIconic.argtypes = [ctypes.wintypes.HWND]
+    _user32.ShowWindowAsync.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+    _user32.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
+    _user32.FlashWindowEx.argtypes = [ctypes.POINTER(_FlashInfo)]
+
+
+def _activate_mpv_window(pid):
+    """请求系统激活窗口。系统拒绝时闪烁任务栏，不强制抢焦点。"""
+    window = None
+
+    @_enum_windows_callback
+    def find_window(hwnd, _):
+        nonlocal window
+        owner = ctypes.wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value != pid or not _user32.IsWindowVisible(hwnd):
+            return True
+        name = ctypes.create_unicode_buffer(32)
+        _user32.GetClassNameW(hwnd, name, len(name))
+        if name.value != "mpv":
+            return True
+        window = hwnd
+        return False
+
+    _user32.EnumWindows(find_window, 0)
+    if window is None:
+        return
+    if _user32.IsIconic(window):
+        _user32.ShowWindowAsync(window, 9)  # SW_RESTORE
+    if not _user32.SetForegroundWindow(window):
+        _user32.FlashWindowEx(ctypes.byref(
+            _FlashInfo(ctypes.sizeof(_FlashInfo), window, 2, 3, 0)))  # FLASHW_TRAY
+
+
 class ObserveProperty(Enum):
     volume = 1
     time_pos = 2
@@ -113,6 +167,9 @@ class MPVRenderer(Renderer):
         self.ipc_once_connected = False
         self.command_lock = threading.Lock()
         self.proc_lock = threading.Lock()  # 保护 self.proc 的并发访问
+        self._window_lock = threading.Lock()
+        self._activate_on_load = False
+        self._activation_loaded = False
         self._replacing_file = False  # loadfile replace 期间抑制 end-file 状态推送
         self._job_handle = None  # Windows Job Object handle
         self._stopping = False  # 停止请求标志：start_mpv 据此决定是否创建新进程
@@ -140,7 +197,7 @@ class MPVRenderer(Renderer):
         self.send_command(['set_property', 'mute', "yes" if data else "no"])
         self.set_media_text(f'Mute: {data}')
 
-    def set_media_url(self, url, start="0"):
+    def set_media_url(self, url, start="0", *, activate_window=False):
         """ data : string
 
         :param start: 起播位置：整数秒、"90" 或 "00:01:30"，0 表示从头
@@ -155,10 +212,13 @@ class MPVRenderer(Renderer):
             self.send_command(['script-message', 'set-hancast-title', self.title])
 
         start_option = _start_option(start)
+        command = ['loadfile', url, 'replace']
         if start_option:
-            self.send_command(['loadfile', url, 'replace', '-1', start_option])
-        else:
-            self.send_command(['loadfile', url, 'replace'])
+            command += ['-1', start_option]
+        with self._window_lock:
+            self._activation_loaded = False
+            self._activate_on_load = bool(
+                self.send_command(command) and activate_window and os.name == 'nt')
 
     def audio_add(self, url: str):
         """追加音轨：B 站 DASH 把音视频拆成两路，文件加载后单独挂进来"""
@@ -290,12 +350,25 @@ class MPVRenderer(Renderer):
             elif res['event'] == 'start-file':
                 self.playing = True
                 self._replacing_file = False
+            elif res['event'] == 'file-loaded':
+                with self._window_lock:
+                    self._activation_loaded = self._activate_on_load
             elif res['event'] == 'seek':
                 pass
             elif res['event'] == 'idle':
                 self.playing = False
                 self.set_state_stop()
             elif res['event'] == 'playback-restart':
+                # 等待视频输出创建窗口。seek 也上报此事件，但不会重新激活。
+                with self._window_lock:
+                    activate = self._activation_loaded
+                    if activate:
+                        self._activate_on_load = self._activation_loaded = False
+                if activate:
+                    with self.proc_lock:
+                        proc = self.proc
+                    if proc is not None and proc.poll() is None:
+                        _activate_mpv_window(proc.pid)
                 if self.pause:
                     self.set_state_pause()
                 else:
@@ -488,6 +561,9 @@ class MPVRenderer(Renderer):
                 '--hwdec=yes',
                 '--save-position-on-quit=yes',
             ]
+
+            if os.name == 'nt':
+                params += ['--autofit-smaller=640x640', '--autofit-larger=100%x100%']
 
             # set darwin only options
             if sys.platform == 'darwin':

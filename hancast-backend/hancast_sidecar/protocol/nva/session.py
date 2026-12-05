@@ -394,7 +394,8 @@ class NvaSession:
             self.oid = self.room_id
             self.playurl_type = 4
 
-        self._play_current(start=_as_int(params.get("seekTs"), 0))
+        self._play_current(start=_as_int(params.get("seekTs"), 0),
+                           activate_window=self._is_new_cast())
 
     def _cmd_PlayUrl(self, counter, params):
         self.send_response(counter)
@@ -409,11 +410,17 @@ class NvaSession:
         self.title = str(params.get("title", "") or "")
         self._pending_audio = None
         self._reset_danmaku()
+        activate_window = self._is_new_cast()
         self.manager.set_active(self)
         self._media_loaded = False
         self._awaiting_play = True
         self._set_play_state(constants.PLAY_STATE_LOADING)
-        self._render(url, start=_as_int(params.get("seekTs"), 0))
+        self._render(url, start=_as_int(params.get("seekTs"), 0), activate_window=activate_window)
+
+    def _is_new_cast(self) -> bool:
+        # 同一活跃会话可用 Play 切集，切集不再激活窗口。
+        return (self.manager.active_session is not self
+                or self._last_play_state in (None, constants.PLAY_STATE_STOPPED))
 
     # ── 投屏确认 ──
 
@@ -447,7 +454,7 @@ class NvaSession:
 
     # ── 播放 ──
 
-    def _play_current(self, start: int = 0) -> None:
+    def _play_current(self, start: int = 0, *, activate_window=False) -> None:
         self.manager.set_active(self)
         self._media_loaded = False
         self._awaiting_play = True
@@ -492,7 +499,7 @@ class NvaSession:
 
         self._pending_audio = result.audio_url
         self._start_danmaku(self.cid)
-        self._render(result.url, start=start)
+        self._render(result.url, start=start, activate_window=activate_window)
 
     def _refresh_title(self) -> None:
         """取真实视频标题：B 站 App 的 Play 命令不带标题，只能问卡片接口。
@@ -530,11 +537,11 @@ class NvaSession:
         self._title_cid = self.cid
         logger.info(f"NVA 标题: {title}")
 
-    def _render(self, url: str, start: int = 0) -> None:
+    def _render(self, url: str, start: int = 0, *, activate_window=False) -> None:
         """交给播放器：先设头与标题，再 loadfile，最后解除上一轮的暂停。"""
         self.renderer.set_media_http_headers(BILI_HTTP_HEADERS)
         self.renderer.set_media_title(self.title or "HanCast")
-        self.renderer.set_media_url(url, start=start)
+        self.renderer.set_media_url(url, start=start, activate_window=activate_window)
         self.renderer.set_media_resume()
         logger.info("NVA 已下发播放，等待播放器上报时长")
 

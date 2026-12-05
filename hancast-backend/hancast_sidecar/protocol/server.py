@@ -106,8 +106,18 @@ class DLNAHandler(BaseHTTPRequestHandler):
 
         sid_header = self.headers.get('SID')
         callback_header = self.headers.get('CALLBACK')
-        timeout_header = self.headers.get('TIMEOUT', 'Second-1800')
-        timeout = int(timeout_header.split('-')[-1]) if timeout_header else 1800
+        timeout_header = self.headers.get('TIMEOUT', '').strip().lower()
+        if timeout_header in ('', 'second-infinite'):
+            timeout = 1800
+        else:
+            seconds = timeout_header.removeprefix('second-')
+            try:
+                timeout = int(seconds) if seconds.isascii() and seconds.isdecimal() else None
+            except ValueError:
+                timeout = None
+            if timeout is None:
+                self.send_error(400, "Invalid subscription timeout")
+                return
 
         if sid_header:
             # 续订

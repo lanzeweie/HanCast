@@ -66,9 +66,18 @@ class MediaHandler(BaseHTTPRequestHandler):
         mime_type = self._guess_mime(file_path)
 
         # 处理 Range 请求
-        range_header = self.headers.get("Range")
-        if range_header:
-            start, end = self._parse_range(range_header, file_size)
+        range_header = self.headers.get("Range", "").strip()
+        range_match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", range_header, re.IGNORECASE)
+        if range_match and any(range_match.groups()):
+            first, last = range_match.groups()
+            byte_range = self._parse_range(first, last, file_size)
+            if byte_range is None:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            start, end = byte_range
             self.send_response(206)
             self.send_header("Content-Type", mime_type)
             self.send_header(
@@ -105,18 +114,22 @@ class MediaHandler(BaseHTTPRequestHandler):
                     except (ConnectionResetError, BrokenPipeError):
                         return  # 客户端断开，静默退出
 
-    def _parse_range(self, header: str, file_size: int):
-        range_spec = header.replace("bytes=", "").strip()
-        if range_spec.startswith("-"):
-            start = file_size - int(range_spec[1:])
-            end = file_size - 1
-        elif range_spec.endswith("-"):
-            start = int(range_spec[:-1])
-            end = file_size - 1
+    def _parse_range(self, first: str, last: str, file_size: int) -> tuple[int, int] | None:
+        max_digits = len(str(file_size))
+
+        def offset(value: str) -> int:
+            # 超长十进制偏移已超出文件大小，无需转成整数。
+            digits = value.lstrip("0") or "0"
+            return int(digits) if len(digits) <= max_digits else file_size
+
+        end = file_size - 1
+        if first:
+            start = offset(first)
+            if last:
+                end = min(offset(last), end)
         else:
-            start, end = range_spec.split("-")
-            start, end = int(start), int(end)
-        return start, end
+            start = max(0, file_size - offset(last))
+        return (start, end) if start <= end else None
 
     def _guess_mime(self, path: str) -> str:
         import mimetypes

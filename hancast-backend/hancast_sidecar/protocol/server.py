@@ -28,6 +28,9 @@ DLNA_BRAND = {
 
 logger = logging.getLogger("hancast.dlna.server")
 
+# SOAP 控制请求的字节上限，给 DLNA 的 DIDL-Lite 元数据预留空间。
+MAX_CONTROL_BODY_BYTES = 256 * 1024
+
 
 class DLNAHandler(BaseHTTPRequestHandler):
     """DLNA HTTP 处理器
@@ -164,10 +167,21 @@ class DLNAHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         """处理 POST 请求 (SOAP) — 委托给 DLNAProtocol.call() 处理"""
+        content_lengths = self.headers.get_all('Content-Length', ['0'])
+        declared_length = content_lengths[0].strip(' \t')
+        if ('Transfer-Encoding' in self.headers or len(content_lengths) != 1
+                or not declared_length.isascii() or not declared_length.isdecimal()):
+            self.send_error(400, "Invalid control request framing")
+            return
+
+        declared_length = declared_length.lstrip('0') or '0'
+        if (len(declared_length) > len(str(MAX_CONTROL_BODY_BYTES))
+                or int(declared_length) > MAX_CONTROL_BODY_BYTES):
+            self.send_error(413)
+            return
+
         try:
-            # 读取请求体
-            content_length = int(self.headers.get('Content-Length', 0))
-            body = self.rfile.read(content_length)
+            body = self.rfile.read(int(declared_length))
 
             # 解析 SOAP action
             soap_action = self.headers.get('SOAPAction', '')

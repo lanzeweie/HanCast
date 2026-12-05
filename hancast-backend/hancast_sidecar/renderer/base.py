@@ -71,7 +71,7 @@ class Renderer:
             logger.warning(
                 f"{self.__class__.__name__} 未实现 set_media_http_headers，请求头被忽略")
 
-    def set_media_url(self, url: str, start: str = "0"):
+    def set_media_url(self, url: str, start: str = "0", *, activate_window=False):
         """
         :param url:
         :param start: relative time

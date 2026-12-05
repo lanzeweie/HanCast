@@ -691,6 +691,8 @@ class DLNAProtocol:
                     raise Exception("Cast rejected by user")
 
         uri = data['CurrentURI'].value
+        activate_window = (uri != self.get_state('CurrentTrackURI')
+                           or self.get_state('TransportState') in ('STOPPED', 'NO_MEDIA_PRESENT'))
         logger.info(f"SetAVTransportURI: {uri}")
         self._last_set_uri_time = time.time()
         self.set_state_url(uri)
@@ -723,7 +725,7 @@ class DLNAProtocol:
             # http-header-fields 是 mpv 全局属性，NVA 会话设过 B 站 Referer/UA，
             # 普通 DLNA 投屏前必须清掉，否则请求会带上无关的防盗链头
             self._renderer.set_media_http_headers({})
-            self._renderer.set_media_url(uri)
+            self._renderer.set_media_url(uri, activate_window=activate_window)
             self._renderer.set_media_resume()
         return {}
 

@@ -8,6 +8,7 @@ import os
 import uuid
 import logging
 import threading
+from html import escape
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlsplit
@@ -326,7 +327,7 @@ class DLNAHandler(BaseHTTPRequestHandler):
             <p><a href="/description.xml">Device Description (XML)</a></p>
         </body>
         </html>
-        """.format(name=self._device_name())
+        """.replace('{name}', escape(self._device_name()), 1)
 
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset="utf-8"')

@@ -407,7 +407,7 @@ class CommandHandler:
 
         # 获取或创建设备会话（每个设备独立的 DLNAProtocol 实例）
         session = self._get_or_create_session(device_id)
-        session.play(media_uri, mime_type)
+        session.play(media_uri, mime_type, self.renderer.get_recast_duration(media_uri))
 
         # 立即推送初始 cast_state_changed 事件到前端
         # 前端依赖此事件识别活跃投屏会话；若仅靠 polling 回调，

@@ -3,12 +3,19 @@
 """
 import threading
 import logging
+import re
 from typing import Optional, Callable, Any
 from .cast import CastState
 from ..protocol.dlna import DLNAProtocol
 from .device import Device
 
 logger = logging.getLogger("hancast.session")
+_DURATION = re.compile(r"([0-9]+):([0-5][0-9]):([0-5][0-9])(?:\.([0-9]+))?")
+
+
+def _has_duration(value):
+    match = _DURATION.fullmatch(value) if isinstance(value, str) else None
+    return bool(match and any(part and part.strip("0") for part in match.groups()))
 
 
 class DeviceCastSession:
@@ -33,20 +40,29 @@ class DeviceCastSession:
         self._poll_running = False
         self._poll_thread: Optional[threading.Thread] = None
         self._poll_callback: Optional[Callable] = None
+        self._media_lock = threading.Lock()
+        self._media_generation = 0
+        self._media_uri = None
+        self._using_duration_hint = False
 
         logger.info(f"DeviceCastSession created for: {device.display_name} ({device.ip})")
 
-    def play(self, media_uri: str, mime_type: str = "") -> None:
+    def play(self, media_uri: str, mime_type: str = "", duration_hint: Optional[str] = None) -> None:
         """播放媒体"""
         # 如果是本地文件，通过媒体服务器提供 HTTP 访问
         if not media_uri.startswith("http"):
             media_uri = self.media_server.serve_file(media_uri)
 
+        with self._media_lock:
+            self._media_generation += 1
+            self._media_uri = None
         self.protocol.play(media_uri)
-        self.cast_state.status = "playing"
-        # 从协议状态同步 URL/title（协议 state dict 在 play() 时已更新）
-        self.cast_state.position = self.protocol.get_state_position() or "00:00:00"
-        self.cast_state.duration = self.protocol.get_state_duration() or "00:00:00"
+        with self._media_lock:
+            self._media_uri = media_uri
+            self.cast_state.status = "playing"
+            self.cast_state.position = self.protocol.get_state_position() or "00:00:00"
+            self._using_duration_hint = _has_duration(duration_hint)
+            self.cast_state.duration = duration_hint if self._using_duration_hint else "00:00:00"
 
         # 图片类媒体不需要轮询进度
         if mime_type.startswith("image/"):
@@ -56,6 +72,9 @@ class DeviceCastSession:
 
     def stop(self) -> None:
         """停止播放"""
+        with self._media_lock:
+            self._media_generation += 1
+            self._media_uri = None
         self.stop_poll()
         self.protocol.stop()
         self.cast_state.status = "idle"
@@ -124,6 +143,23 @@ class DeviceCastSession:
         self._poll_running = False
         logger.debug(f"Progress polling stopped for device: {self.device.display_name}")
 
+    def _update_progress(self, generation, pos_info):
+        duration = pos_info.get('TrackDuration')
+        position = pos_info.get('RelTime')
+        remote_uri = pos_info.get('TrackURI')
+        with self._media_lock:
+            if generation != self._media_generation or self._media_uri is None:
+                return
+            if _has_duration(duration):
+                self.cast_state.duration = duration
+                self._using_duration_hint = False
+            elif (self._using_duration_hint and remote_uri
+                  and remote_uri != "NOT_IMPLEMENTED" and remote_uri != self._media_uri):
+                self.cast_state.duration = "00:00:00"
+                self._using_duration_hint = False
+            if position and position != '00:00:00':
+                self.cast_state.position = position
+
     def _poll_loop(self) -> None:
         """轮询远程设备的播放进度"""
         transport_check_counter = 0
@@ -135,10 +171,10 @@ class DeviceCastSession:
 
         while self._poll_running:
             try:
-                # 查询进度
+                with self._media_lock:
+                    generation = self._media_generation
                 pos_info = self.protocol.get_position_info()
-                duration = pos_info.get('TrackDuration', '00:00:00')
-                position = pos_info.get('RelTime', '00:00:00')
+                self._update_progress(generation, pos_info)
 
                 # 传输状态只每 3 秒查一次（变化不频繁，减少网络开销）
                 transport_check_counter += 1
@@ -166,12 +202,6 @@ class DeviceCastSession:
                         last_status = self.cast_state.status
                         if self._poll_callback:
                             self._poll_callback(self.device_id, "status_changed")
-
-                # 更新状态（仅在设备返回有效值时更新，避免覆盖已有的正确值）
-                if duration and duration != '00:00:00':
-                    self.cast_state.duration = duration
-                if position and position != '00:00:00':
-                    self.cast_state.position = position
 
                 # 触发回调
                 if self._poll_callback:

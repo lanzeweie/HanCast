@@ -11,6 +11,7 @@ MPV 渲染器
 import os
 import sys
 import json
+import math
 import time
 import socket
 import random
@@ -112,6 +113,11 @@ class MPVRenderer(Renderer):
         self.ipc_running = False
         self.ipc_once_connected = False
         self.command_lock = threading.Lock()
+        self._recast_lock = threading.Lock()
+        self._recast_url = None
+        self._recast_duration = None
+        self._recast_request_id = 0
+        self._recast_pending = None
         self.proc_lock = threading.Lock()  # 保护 self.proc 的并发访问
         self._replacing_file = False  # loadfile replace 期间抑制 end-file 状态推送
         self._job_handle = None  # Windows Job Object handle
@@ -120,6 +126,8 @@ class MPVRenderer(Renderer):
     # ── 媒体控制 ──
 
     def set_media_stop(self):
+        with self._recast_lock:
+            self._clear_recast_source()
         self.send_command(['stop'])
 
     def set_media_pause(self):
@@ -140,7 +148,7 @@ class MPVRenderer(Renderer):
         self.send_command(['set_property', 'mute', "yes" if data else "no"])
         self.set_media_text(f'Mute: {data}')
 
-    def set_media_url(self, url, start="0"):
+    def set_media_url(self, url, start="0", *, recast_source=False):
         """ data : string
 
         :param start: 起播位置：整数秒、"90" 或 "00:01:30"，0 表示从头
@@ -155,10 +163,53 @@ class MPVRenderer(Renderer):
             self.send_command(['script-message', 'set-hancast-title', self.title])
 
         start_option = _start_option(start)
+        command = ['loadfile', url, 'replace']
         if start_option:
-            self.send_command(['loadfile', url, 'replace', '-1', start_option])
-        else:
-            self.send_command(['loadfile', url, 'replace'])
+            command.extend(['-1', start_option])
+        with self._recast_lock:
+            self._clear_recast_source()
+            if self.send_command(command) and recast_source:
+                self._recast_url = url
+
+    def _clear_recast_source(self):
+        self._recast_url = None
+        self._recast_duration = None
+        self._recast_pending = None
+
+    def get_recast_duration(self, url):
+        with self._recast_lock:
+            return self._recast_duration if url == self._recast_url else None
+
+    def _request_recast_duration(self):
+        with self._recast_lock:
+            if not self._recast_url or self._recast_pending is not None:
+                return
+            self._recast_request_id += 1
+            # Read the active playlist entry, duration and path in one mpv command.
+            # A replaced entry can still emit events, but it is no longer entry 0.
+            snapshot = "${playlist/0/playing:no}\n${=duration:}\n${=path:}"
+            if self.send_command(['expand-text', snapshot], self._recast_request_id):
+                self._recast_pending = self._recast_request_id
+
+    def _accept_recast_duration(self, response):
+        with self._recast_lock:
+            if self._recast_pending is None or response['request_id'] != self._recast_pending:
+                return
+            self._recast_pending = None
+            data = response.get('data')
+            if response.get('error') != 'success' or not isinstance(data, str):
+                return
+            parts = data.split('\n', 2)
+            if len(parts) != 3 or parts[0] != 'yes' or parts[2] != self._recast_url:
+                return
+            try:
+                seconds = float(parts[1])
+            except ValueError:
+                return
+            if math.isfinite(seconds) and seconds >= 1:
+                seconds = int(seconds)
+                self._recast_duration = '%d:%02d:%02d' % (
+                    seconds // 3600, (seconds % 3600) // 60, seconds % 60)
 
     def audio_add(self, url: str):
         """追加音轨：B 站 DASH 把音视频拆成两路，文件加载后单独挂进来"""
@@ -226,6 +277,9 @@ class MPVRenderer(Renderer):
     def update_state(self, res):
         """Update player state from mpv"""
         res = json.loads(res)
+        if res.get('request_id'):
+            self._accept_recast_duration(res)
+            return
         logger.debug(f"MPV STATE: {res}")
         if 'id' in res:
             if res['id'] == ObserveProperty.volume.value:
@@ -259,6 +313,8 @@ class MPVRenderer(Renderer):
                     duration = '%d:%02d:%02d' % (sec // 3600, (sec % 3600) // 60, sec % 60)
                     logger.info("update duration " + duration)
                 self.set_state_duration(duration)
+                if duration != '00:00:00':
+                    self._request_recast_duration()
             elif res['id'] == ObserveProperty.track_list.value:
                 if res['data'] and res['data'] is not None:
                     tracks = len(res['data'])
@@ -290,6 +346,8 @@ class MPVRenderer(Renderer):
             elif res['event'] == 'start-file':
                 self.playing = True
                 self._replacing_file = False
+            elif res['event'] == 'file-loaded':
+                self._request_recast_duration()
             elif res['event'] == 'seek':
                 pass
             elif res['event'] == 'idle':
@@ -305,7 +363,7 @@ class MPVRenderer(Renderer):
 
     # ── IPC 通信 ──
 
-    def send_command(self, command):
+    def send_command(self, command, request_id=None):
         """Sending command to mpv"""
         logger.info(f"MPV CMD: {command}")
         with self.proc_lock:
@@ -314,6 +372,8 @@ class MPVRenderer(Renderer):
                 logger.error(f"MPV 进程不可用，跳过命令: {command[0] if command else '?'}")
                 return False
         data = {"command": command}
+        if request_id is not None:
+            data["request_id"] = request_id
         msg = json.dumps(data) + '\n'
         with self.command_lock:
             try:

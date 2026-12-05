@@ -10,6 +10,7 @@ SSDP 服务
 - M-SEARCH 响应通过监听 socket 发送
 """
 
+import select
 import socket
 import sys
 import threading
@@ -454,6 +455,9 @@ class SSDPService:
             device = self._parse_device_description(
                 resp.text, ip, port=device_port, location=location)
             if device:
+                # 自己的监听可能回应自己发出的搜索，不要把自己列成投屏目标
+                if device.id == self._usn:
+                    return
                 if not device.control_url:
                     # 媒体服务器、屏幕镜像、DIAL 等没有 AVTransport 服务，不能作为投屏目标
                     logger.debug(f"Skip device without AVTransport: {device.name} ({ip})")
@@ -553,34 +557,95 @@ class SSDPService:
             "urn:schemas-upnp-org:device:MediaRenderer:2",
             "ssdp:all",
         ]
-
+        socks = []
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-            sock.settimeout(SSDP_MX + 1)
-
-            for st in search_types:
-                message = (
-                    "M-SEARCH * HTTP/1.1\r\n"
-                    f"HOST: {SSDP_ADDR}:{SSDP_PORT}\r\n"
-                    "MAN: \"ssdp:discover\"\r\n"
-                    f"MX: {SSDP_MX}\r\n"
-                    f"ST: {st}\r\n"
-                    "\r\n"
-                )
-                logger.debug(f"Sending M-SEARCH for {st}")
-                sock.sendto(message.encode(), (SSDP_ADDR, SSDP_PORT))
-
-            while self._running:
-                try:
-                    data, addr = sock.recvfrom(4096)
-                    self._parse_response(data.decode(), addr)
-                except socket.timeout:
-                    break
+            for ip in self._search_interfaces():
+                sock = self._open_search_socket(ip)
+                if sock is None:
+                    continue
+                socks.append(sock)
+                for st in search_types:
+                    message = (
+                        "M-SEARCH * HTTP/1.1\r\n"
+                        f"HOST: {SSDP_ADDR}:{SSDP_PORT}\r\n"
+                        "MAN: \"ssdp:discover\"\r\n"
+                        f"MX: {SSDP_MX}\r\n"
+                        f"ST: {st}\r\n"
+                        "\r\n"
+                    )
+                    logger.debug(f"Sending M-SEARCH for {st} via {ip}")
+                    sock.sendto(message.encode(), (SSDP_ADDR, SSDP_PORT))
+            self._collect_search_responses(socks, SSDP_MX + 1)
         except Exception as e:
             logger.error(f"M-SEARCH error: {e}")
         finally:
+            for sock in socks:
+                sock.close()
+
+    def _search_interfaces(self):
+        """返回搜索要用的本机地址，每块网卡一个。
+
+        多网卡下默认路由可能不在局域网网卡上（例如被虚拟网卡接管），不绑定
+        网卡的组播会从默认路由发出，局域网设备收不到搜索。所以不走默认路由，
+        而是在所有非回环的 IPv4 地址上各发一遍。"""
+        addresses = []
+        try:
+            import netifaces
+            for name in netifaces.interfaces():
+                for addr in netifaces.ifaddresses(name).get(netifaces.AF_INET, []):
+                    ip = addr.get('addr', '')
+                    if ip and not ip.startswith('127.') and ip not in addresses:
+                        addresses.append(ip)
+        except Exception as e:
+            logger.debug(f"List interfaces failed, falling back to gateways: {e}")
+        # 枚举不到时退回监听用的网卡列表，最后才用默认路由的地址
+        return (addresses or [ip for ip, _mask in self.ip_list]
+                or [ip for ip, _mask in self._get_all_interfaces()])
+
+    def _open_search_socket(self, ip):
+        """打开从 ip 所在网卡发出的搜索套接字，网卡不可用时返回 None"""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+            sock.bind((ip, 0))
+            try:
+                sock.setsockopt(
+                    socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+            except OSError as e:
+                # 绑定地址通常已决定出口网卡，设置失败不放弃这块网卡
+                logger.debug(f"IP_MULTICAST_IF on {ip}: {e}")
+            return sock
+        except OSError as e:
             sock.close()
+            logger.debug(f"M-SEARCH skipped on {ip}: {e}")
+            return None
+
+    def _collect_search_responses(self, socks, timeout):
+        """在 timeout 秒内收齐应答后再解析。解析要同步取设备描述，边收边解析
+        会堵住接收；同一份描述会被每条 USN 各应答一次，按 LOCATION 去重。"""
+        responses = {}
+        deadline = time.time() + timeout
+        while socks and self._running:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            ready, _readable, _writable = select.select(socks, [], [], min(remaining, 0.5))
+            for sock in ready:
+                try:
+                    data, addr = sock.recvfrom(4096)
+                except OSError:
+                    continue
+                responses.setdefault(self._response_location(data) or data, (data, addr))
+        for data, addr in responses.values():
+            self._parse_response(data.decode(), addr)
+
+    @staticmethod
+    def _response_location(data: bytes) -> str:
+        for line in data.decode(errors='replace').split('\r\n'):
+            key, _, value = line.partition(':')
+            if key.strip().upper() == 'LOCATION':
+                return value.strip()
+        return ''
 
     def _parse_response(self, data: str, addr: tuple):
         headers = {}
@@ -606,6 +671,9 @@ class SSDPService:
             device = self._parse_device_description(
                 resp.text, addr[0], port=device_port, location=location)
             if device:
+                # 自己的监听可能回应自己发出的搜索，不要把自己列成投屏目标
+                if device.id == self._usn:
+                    return
                 if not device.control_url:
                     # 媒体服务器、屏幕镜像、DIAL 等没有 AVTransport 服务，不能作为投屏目标
                     logger.debug(f"Skip device without AVTransport: {device.name} ({addr[0]})")

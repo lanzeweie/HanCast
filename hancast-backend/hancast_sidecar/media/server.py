@@ -28,6 +28,10 @@ PROXY_ALLOWED_SUFFIXES = {
     "bilibili.com", "biliapi.net", "mountaintoys.cn",
 }
 
+# DLNA 内容能力声明: 支持按字节分段读取。
+# 有的渲染器 (如三星显示器) 要在 HEAD 响应里看到它才开放拖动进度
+DLNA_CONTENT_FEATURES = "DLNA.ORG_OP=01;DLNA.ORG_CI=0"
+
 
 class MediaHandler(BaseHTTPRequestHandler):
     """媒体文件 HTTP 处理器"""
@@ -36,7 +40,12 @@ class MediaHandler(BaseHTTPRequestHandler):
     proxy_targets: Dict[str, str] = {}       # url_path → remote_url
 
     def do_HEAD(self):
-        """处理 HEAD 请求 (DLNA 设备用来探测文件)"""
+        """处理 HEAD 请求 (DLNA 设备用来探测文件, 并据此决定能否拖动)"""
+        # 代理路由: /proxy/{hash}?url=xxx
+        if self.path.startswith("/proxy/"):
+            self._handle_proxy()
+            return
+
         file_path = self.served_files.get(self.path)
         if not file_path or not os.path.exists(file_path):
             self.send_error(404)
@@ -49,6 +58,7 @@ class MediaHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime_type)
         self.send_header("Content-Length", str(file_size))
         self.send_header("Accept-Ranges", "bytes")
+        self.send_header("contentFeatures.dlna.org", DLNA_CONTENT_FEATURES)
         self.end_headers()
 
     def do_GET(self):
@@ -77,6 +87,7 @@ class MediaHandler(BaseHTTPRequestHandler):
             )
             self.send_header("Content-Length", str(end - start + 1))
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("contentFeatures.dlna.org", DLNA_CONTENT_FEATURES)
             self.end_headers()
 
             with open(file_path, "rb") as f:
@@ -96,6 +107,7 @@ class MediaHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", mime_type)
             self.send_header("Content-Length", str(file_size))
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("contentFeatures.dlna.org", DLNA_CONTENT_FEATURES)
             self.end_headers()
 
             with open(file_path, "rb") as f:
@@ -154,7 +166,11 @@ class MediaHandler(BaseHTTPRequestHandler):
             headers["Range"] = range_val
 
         try:
-            resp = http_requests.get(remote_url, headers=headers, timeout=30, stream=True)
+            if self.command == "HEAD":
+                # 设备先用 HEAD 询问内容能力; requests.head 默认不跟随跳转, 与 GET 保持一致
+                resp = http_requests.head(remote_url, headers=headers, timeout=30, allow_redirects=True)
+            else:
+                resp = http_requests.get(remote_url, headers=headers, timeout=30, stream=True)
         except Exception as e:
             logger.error(f"代理请求失败: {e}")
             self.send_error(502, f"Proxy Error: {e}")
@@ -173,12 +189,20 @@ class MediaHandler(BaseHTTPRequestHandler):
         for h in ("Content-Range", "Accept-Ranges", "Content-Length"):
             if h in resp.headers:
                 resp_headers[h] = resp.headers[h]
+        # 上游支持分段读取时才声明可拖动
+        if resp_headers.get("Accept-Ranges", "").lower() == "bytes" or "Content-Range" in resp_headers:
+            resp_headers["contentFeatures.dlna.org"] = DLNA_CONTENT_FEATURES
 
         # 发送响应
         self.send_response(resp.status_code)
         for k, v in resp_headers.items():
             self.send_header(k, v)
         self.end_headers()
+
+        if self.command == "HEAD":
+            # 没有响应体可转发
+            resp.close()
+            return
 
         # 流式转发响应体
         total_bytes = 0

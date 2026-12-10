@@ -88,7 +88,8 @@ scripts/claude-backend.bat
 scripts/claude-knowledge.bat
 scripts/claude-dashboard.bat
 
-# 微软打包
+# 打包资源（整目录不进版本库，含脚本/证书/商店配置/构建产物）
+打包资源/
 MSIX/
 
 hancast-backend/mpv_diag.txt

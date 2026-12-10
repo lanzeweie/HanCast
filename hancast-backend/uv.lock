@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 
 [[package]]
@@ -200,7 +200,7 @@ toml = [
 
 [[package]]
 name = "hancast-sidecar"
-version = "2.1.4"
+version = "2.1.6"
 source = { editable = "." }
 dependencies = [
     { name = "lxml" },

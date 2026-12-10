@@ -1,12 +1,12 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicbarker/tauri/v2/core/tauri-config-schema/schema.json",
   "productName": "HanCast",
-  "version": "2.1.4",
+  "version": "2.1.6",
   "identifier": "com.han.hancast",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build && node scripts/sync-sidecar.cjs && npm run build:sidecar",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -43,22 +43,6 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["hancast-sidecar/hancast-sidecar"],
-    "resources": [
-      "mpv/*",
-      "mpv/portable_config/**/*",
-      "*.dll",
-      "*.pyd",
-      "hancast_sidecar/**/*",
-      "certifi/**/*",
-      "lxml/**/*",
-      "charset_normalizer/**/*"
-    ],
-    "windows": {
-      "nsis": {
-        "languages": ["SimpChinese", "English"]
-      }
-    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

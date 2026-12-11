@@ -723,7 +723,7 @@ class DLNAProtocol:
             # http-header-fields 是 mpv 全局属性，NVA 会话设过 B 站 Referer/UA，
             # 普通 DLNA 投屏前必须清掉，否则请求会带上无关的防盗链头
             self._renderer.set_media_http_headers({})
-            self._renderer.set_media_url(uri)
+            self._renderer.set_media_url(uri, recast_source=True)
             self._renderer.set_media_resume()
         return {}
 

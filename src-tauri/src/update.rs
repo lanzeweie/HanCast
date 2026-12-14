@@ -157,3 +157,277 @@ fn store_signature_matches() -> bool {
         }
     }
 }
+
+// ── Microsoft Store 更新查询 ──
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+
+/// 商店产品 ID（Partner Center 分配），用于拉起商店详情页。
+pub const STORE_PRODUCT_ID: &str = "9NK1XWPG6HD5";
+
+/// 单次商店查询结果。
+///
+/// `has_update` 的唯一判据是更新列表非空——`StorePackageUpdate.package.id.version`
+/// 返回的是本地已安装版本，不能拿来和当前版本比大小。
+#[derive(Debug, Clone, Copy)]
+pub struct StoreCheckOutcome {
+    pub has_update: bool,
+    pub mandatory: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum StoreCheckError {
+    WinRt(u32),
+    Timeout,
+    WrongChannel,
+    NoWindow(String),
+    Join(String),
+}
+
+impl StoreCheckError {
+    /// 32 位十六进制 HRESULT，写日志与前端提示共用。
+    pub fn hresult(&self) -> Option<String> {
+        match self {
+            Self::WinRt(code) => Some(format!("0x{code:08X}")),
+            _ => None,
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::WinRt(code) => format!("商店查询失败 0x{code:08X}"),
+            Self::Timeout => "商店查询超时".to_string(),
+            Self::WrongChannel => "当前不是商店渠道".to_string(),
+            Self::NoWindow(e) | Self::Join(e) => e.clone(),
+        }
+    }
+}
+
+/// 连续失败计数与"同一版本只兜底提醒一次"的落盘状态。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateState {
+    #[serde(default)]
+    pub store_consecutive_failures: u32,
+    #[serde(default)]
+    pub last_store_hresult: Option<String>,
+    #[serde(default)]
+    pub store_fallback_notified_version: Option<String>,
+}
+
+pub struct UpdateStateStore {
+    path: PathBuf,
+}
+
+impl UpdateStateStore {
+    pub fn new(app: &AppHandle) -> Self {
+        let path = app
+            .path()
+            .app_data_dir()
+            .map(|dir| dir.join("update_state.json"))
+            .unwrap_or_else(|_| PathBuf::from("update_state.json"));
+        Self { path }
+    }
+
+    pub fn load(&self) -> UpdateState {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// 原子写：先写临时文件再 rename，失败只记日志，绝不阻塞更新流程。
+    pub fn save(&self, state: &UpdateState) {
+        let Ok(text) = serde_json::to_string_pretty(state) else {
+            return;
+        };
+        let tmp = self.path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, &self.path).is_err() {
+            eprintln!("[Update] 无法写入更新状态文件: {}", self.path.display());
+        }
+    }
+}
+
+/// 查询商店更新：10 秒超时后主动 Cancel，避免 InstallService 冷启动卡死托盘。
+pub async fn check_store_update(app: &AppHandle) -> Result<StoreCheckOutcome, StoreCheckError> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || store_query_blocking(&handle))
+        .await
+        .map_err(|e| StoreCheckError::Join(e.to_string()))?
+}
+
+#[cfg(not(target_os = "windows"))]
+fn store_query_blocking(_app: &AppHandle) -> Result<StoreCheckOutcome, StoreCheckError> {
+    Err(StoreCheckError::WrongChannel)
+}
+
+#[cfg(target_os = "windows")]
+fn store_query_blocking(app: &AppHandle) -> Result<StoreCheckOutcome, StoreCheckError> {
+    // HWND 的裸指针不是 Send，跨线程只传地址值，线程内重建句柄。
+    let raw = main_window_hwnd(app)?;
+    // StoreContext 要求 STA + 本进程窗口句柄：专开一条 STA 线程，
+    // 既满足绑定要求，又不阻塞 UI 消息泵。
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(store_query_on_sta(raw));
+    });
+    rx.recv_timeout(Duration::from_secs(12))
+        .map_err(|_| StoreCheckError::Timeout)?
+}
+
+#[cfg(target_os = "windows")]
+fn main_window_hwnd(app: &AppHandle) -> Result<isize, StoreCheckError> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| StoreCheckError::NoWindow("主窗口尚未创建".to_string()))?;
+    // tauri 内部用 windows 0.61 的 HWND，这里只取裸指针地址，线程内重建 0.62 的句柄。
+    let raw = window
+        .hwnd()
+        .map_err(|e| StoreCheckError::NoWindow(e.to_string()))?
+        .0;
+    Ok(raw as isize)
+}
+
+#[cfg(target_os = "windows")]
+fn store_query_on_sta(hwnd_raw: isize) -> Result<StoreCheckOutcome, StoreCheckError> {
+    use windows::Services::Store::StoreContext;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::IInitializeWithWindow;
+    use windows::core::Interface;
+
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if hr.is_err() {
+        return Err(StoreCheckError::WinRt(hr.0 as u32));
+    }
+    let _guard = ComGuard;
+
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let context =
+        StoreContext::GetDefault().map_err(|e| StoreCheckError::WinRt(e.code().0 as u32))?;
+    let init: IInitializeWithWindow = context
+        .cast()
+        .map_err(|e| StoreCheckError::WinRt(e.code().0 as u32))?;
+    unsafe { init.Initialize(hwnd) }.map_err(|e| StoreCheckError::WinRt(e.code().0 as u32))?;
+
+    let operation = context
+        .GetAppAndOptionalStorePackageUpdatesAsync()
+        .map_err(|e| StoreCheckError::WinRt(e.code().0 as u32))?;
+    let cancel = operation.clone();
+
+    // 10 秒超时后主动 Cancel，避免 InstallService 冷启动把托盘卡死。
+    let updates = poll_operation(operation, move || {
+        let _ = cancel.Cancel();
+    })?;
+
+    let count = updates
+        .Size()
+        .map_err(|e| StoreCheckError::WinRt(e.code().0 as u32))?;
+    let mut mandatory = false;
+    for index in 0..count {
+        if let Ok(update) = updates.GetAt(index) {
+            if update.Mandatory().unwrap_or(false) {
+                mandatory = true;
+            }
+        }
+    }
+
+    Ok(StoreCheckOutcome {
+        has_update: count > 0,
+        mandatory,
+    })
+}
+
+/// 轮询 WinRT 异步操作，10 秒未完成则调用 `on_timeout` 取消。
+///
+/// `IAsyncOperation` 只实现 `IntoFuture`，在专用 STA 线程里用最小 poll 循环等待，
+/// 不引入额外运行时，也不阻塞 UI 消息泵。
+#[cfg(target_os = "windows")]
+fn poll_operation<T>(
+    operation: windows_future::IAsyncOperation<T>,
+    on_timeout: impl FnOnce(),
+) -> Result<T, StoreCheckError>
+where
+    T: windows::core::RuntimeType,
+{
+    use std::future::{Future, IntoFuture};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct NoopWake;
+    impl Wake for NoopWake {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+
+    let waker = Waker::from(std::sync::Arc::new(NoopWake));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(operation.into_future());
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(result) => {
+                return result.map_err(|e| StoreCheckError::WinRt(e.code().0 as u32));
+            }
+            Poll::Pending => {
+                if Instant::now() >= deadline {
+                    on_timeout();
+                    return Err(StoreCheckError::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// 拉起商店详情页：优先 `ms-windows-store://` 协议，失败回退网页。
+/// tauri-plugin-shell 的默认 scope 只放行 http(s)/mailto/tel，所以必须走这里。
+pub async fn open_store_page_impl() -> Result<&'static str, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Foundation::Uri;
+        use windows::System::{LaunchQuerySupportStatus, LaunchQuerySupportType, Launcher};
+        use windows::core::HSTRING;
+
+        let protocol = Uri::CreateUri(&HSTRING::from(format!(
+            "ms-windows-store://pdp/?ProductId={STORE_PRODUCT_ID}"
+        )))
+        .map_err(|e| e.to_string())?;
+
+        if let Ok(support_op) = Launcher::QueryUriSupportAsync(&protocol, LaunchQuerySupportType::Uri)
+        {
+            if let Ok(support) = support_op.await {
+                if support == LaunchQuerySupportStatus::Available {
+                    if let Ok(launch_op) = Launcher::LaunchUriAsync(&protocol) {
+                        if matches!(launch_op.await, Ok(true)) {
+                            return Ok("protocol");
+                        }
+                    }
+                }
+            }
+        }
+
+        let web = Uri::CreateUri(&HSTRING::from(format!(
+            "https://apps.microsoft.com/detail/{STORE_PRODUCT_ID}"
+        )))
+        .map_err(|e| e.to_string())?;
+        Launcher::LaunchUriAsync(&web)
+            .map_err(|e| e.to_string())?
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok("web")
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("仅 Windows 商店版支持".to_string())
+    }
+}

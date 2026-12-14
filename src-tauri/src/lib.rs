@@ -406,22 +406,164 @@ async fn save_settings(
 
 // ── Update Check ──
 
+/// 按渠道分派更新检查。`manual` 区分手动（失败要给出路）与启动自动检查（失败静默）。
+async fn dispatch_update_check(
+    app: &tauri::AppHandle,
+    sidecar: &SidecarManager,
+    current_version: &str,
+    force: bool,
+    manual: bool,
+) -> serde_json::Value {
+    use update::{UpdateChannel, UpdateStateStore};
+
+    let empty = |channel: &str, error: Option<String>, hresult: Option<String>| {
+        serde_json::json!({
+            "channel": channel,
+            "has_update": false,
+            "current": current_version,
+            "latest": serde_json::Value::Null,
+            "url": "",
+            "body": "",
+            "mandatory": false,
+            "is_fallback": false,
+            "error": error,
+            "hresult": hresult,
+        })
+    };
+
+    match update::channel() {
+        // 仅调试环境变量会走到这里
+        UpdateChannel::Off => empty("off", None, None),
+
+        UpdateChannel::Store => {
+            let store = UpdateStateStore::new(app);
+            let mut state = store.load();
+            match update::check_store_update(app).await {
+                Ok(outcome) => {
+                    // 任何一次成功都清零；原本为 0 就不写盘
+                    if state.store_consecutive_failures != 0 || state.last_store_hresult.is_some() {
+                        state.store_consecutive_failures = 0;
+                        state.last_store_hresult = None;
+                        store.save(&state);
+                    }
+                    serde_json::json!({
+                        "channel": "store",
+                        "has_update": outcome.has_update,
+                        "current": current_version,
+                        "latest": serde_json::Value::Null,
+                        "url": "",
+                        "body": "",
+                        "mandatory": outcome.mandatory,
+                        "is_fallback": false,
+                        "error": serde_json::Value::Null,
+                        "hresult": serde_json::Value::Null,
+                    })
+                }
+                Err(e) => {
+                    let hresult = e.hresult();
+                    if manual {
+                        // 手动检查失败不计入自动降级阈值，前端据此显示「打开微软商店」出口
+                        return empty("store", Some("store_check_failed".to_string()), hresult);
+                    }
+                    state.store_consecutive_failures =
+                        state.store_consecutive_failures.saturating_add(1);
+                    state.last_store_hresult = hresult.clone();
+                    store.save(&state);
+                    if state.store_consecutive_failures < 5 {
+                        return empty("store", None, hresult);
+                    }
+                    // 连续失败兜底：借道 GitHub 探测一次，防永久锁死旧版
+                    let probe = sidecar
+                        .send_command(
+                            "check_update",
+                            serde_json::json!({
+                                "current_version": current_version,
+                                "sources": ["github"],
+                                "force": true,
+                            }),
+                        )
+                        .await;
+                    let Ok(result) = probe else {
+                        return empty("store", None, hresult);
+                    };
+                    let has_update = result
+                        .get("has_update")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let latest = result.get("latest").and_then(|v| v.as_str()).unwrap_or("");
+                    // 同一新版本最多提醒 1 次
+                    if has_update
+                        && !latest.is_empty()
+                        && state.store_fallback_notified_version.as_deref() != Some(latest)
+                    {
+                        state.store_fallback_notified_version = Some(latest.to_string());
+                        store.save(&state);
+                        return serde_json::json!({
+                            "channel": "store",
+                            "has_update": true,
+                            "current": current_version,
+                            "latest": latest,
+                            "url": "",
+                            "body": "",
+                            "mandatory": false,
+                            "is_fallback": true,
+                            "error": serde_json::Value::Null,
+                            "hresult": hresult,
+                        });
+                    }
+                    empty("store", None, hresult)
+                }
+            }
+        }
+
+        UpdateChannel::Github => {
+            match sidecar
+                .send_command(
+                    "check_update",
+                    serde_json::json!({
+                        "current_version": current_version,
+                        // Gitee 是同一渠道内的镜像源，不是独立渠道
+                        "sources": ["github", "gitee"],
+                        "force": force,
+                    }),
+                )
+                .await
+            {
+                Ok(mut value) => {
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("channel".into(), serde_json::json!("github"));
+                        obj.insert("mandatory".into(), serde_json::json!(false));
+                        obj.insert("is_fallback".into(), serde_json::json!(false));
+                        obj.entry("hresult").or_insert(serde_json::Value::Null);
+                    }
+                    value
+                }
+                Err(e) => empty("github", Some(e), None),
+            }
+        }
+    }
+}
+
 #[tauri::command]
 async fn check_update(
+    app: tauri::AppHandle,
     sidecar: State<'_, SidecarManager>,
     current_version: String,
     force: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    sidecar
-        .send_command(
-            "check_update",
-            serde_json::json!({
-                "current_version": current_version,
-                "sources": ["github", "gitee"],
-                "force": force.unwrap_or(false),
-            }),
-        )
-        .await
+    Ok(dispatch_update_check(
+        &app,
+        &sidecar,
+        &current_version,
+        force.unwrap_or(false),
+        true,
+    )
+    .await)
+}
+
+#[tauri::command]
+async fn open_store_page() -> Result<&'static str, String> {
+    update::open_store_page_impl().await
 }
 
 #[tauri::command]
@@ -907,16 +1049,10 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Background task: startup update check (non-blocking, 2s timeout)
+            // Background task: startup update check (non-blocking)
             let app_handle_update = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                // 商店版由 Store 托管更新，不查 GitHub
-                if is_store_version() {
-                    eprintln!("[Update] Microsoft Store version — skipping auto-update check");
-                    return;
-                }
-
-                // 等待 sidecar 就绪
+                // 等待 sidecar 就绪（商店渠道只在兜底时用到它）
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
 
                 let current_version = app_handle_update
@@ -926,26 +1062,34 @@ pub fn run() {
                     .unwrap_or_else(|| "0.0.0".to_string());
 
                 let sidecar = app_handle_update.state::<SidecarManager>();
-                match sidecar
-                    .send_command(
-                        "check_update",
-                        serde_json::json!({"current_version": current_version, "sources": ["github"]}),
-                    )
-                    .await
+                let result = dispatch_update_check(
+                    &app_handle_update,
+                    &sidecar,
+                    &current_version,
+                    false,
+                    false,
+                )
+                .await;
+
+                if result
+                    .get("has_update")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
                 {
-                    Ok(result) => {
-                        if result.get("has_update").and_then(|v| v.as_bool()).unwrap_or(false) {
-                            let _ = app_handle_update.emit("update-available", &result);
-                            eprintln!(
-                                "[Update] New version available: {} → {}",
-                                current_version,
-                                result.get("latest").and_then(|v| v.as_str()).unwrap_or("?")
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("[Update] Startup check failed: {e}");
-                    }
+                    let _ = app_handle_update.emit("update-available", &result);
+                    eprintln!(
+                        "[Update] 发现新版本（渠道 {}，兜底 {}）：{} → {}",
+                        result
+                            .get("channel")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("?"),
+                        result
+                            .get("is_fallback")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        current_version,
+                        result.get("latest").and_then(|v| v.as_str()).unwrap_or("?"),
+                    );
                 }
             });
 
@@ -1072,6 +1216,7 @@ pub fn run() {
             export_logs,
             is_store_version,
             get_update_channel,
+            open_store_page,
             get_autostart,
             set_autostart,
         ])

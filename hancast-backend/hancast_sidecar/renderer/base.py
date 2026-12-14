@@ -78,6 +78,13 @@ class Renderer:
         """
         pass
 
+    def get_recast_duration(self, url: str) -> Optional[str]:
+        """返回某个 URL 已知的时长（HH:MM:SS），未知返回 None。
+
+        渲染器不记录时长时保持默认实现即可，调用方会把 None 当作「没有线索」。
+        """
+        return None
+
     def set_media_title(self, data):
         """ data : string """
         pass

@@ -32,9 +32,11 @@ class MpvManager:
         """检查 MPV 是否可用"""
         logger.info(f"[MPV Manager] Checking MPV, base_path: {self.base_path}, mpv_dir: {self.mpv_dir}")
 
-        # 1. 配置中保存的路径
+        # 1. 用户手动指定的路径
+        # 只信任 manual 来源：随包的 mpv 固定在 base_path/mpv 下，每次现算。
+        # 若把它按绝对路径落盘，换安装目录或换机后就会指向旧目录（开发机残留）。
         mpv_cfg = self.config.get_mpv()
-        if mpv_cfg.get("path"):
+        if mpv_cfg.get("source") == "manual" and mpv_cfg.get("path"):
             if self._validate_mpv(mpv_cfg["path"]):
                 logger.info(f"[MPV Manager] Found configured MPV: {mpv_cfg['path']}")
                 return MpvInfo(
@@ -49,9 +51,8 @@ class MpvManager:
         local = self._find_in_program_dir()
         if local:
             logger.info(f"[MPV Manager] Found bundled MPV: {local}")
-            info = MpvInfo(status=MpvStatus.READY, path=local, source="bundled")
-            self._save_to_config(info)
-            return info
+            # 不落盘：路径随程序目录变化，现算比持久化更可靠
+            return MpvInfo(status=MpvStatus.READY, path=local, source="bundled")
 
         # 3. 系统 PATH
         system = self._find_in_path()

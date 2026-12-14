@@ -88,13 +88,13 @@ scripts/claude-backend.bat
 scripts/claude-knowledge.bat
 scripts/claude-dashboard.bat
 
-# 打包资源：构建脚本与说明进版本库；构建产物、图标素材、商店素材不进
+# 打包资源：构建脚本、清单与构建输入（图标源、语言资源）进版本库；构建产物与商店素材不进
 打包资源/dist/
 打包资源/MSIX/*
 !打包资源/MSIX/*.ps1
 !打包资源/MSIX/*.bat
 !打包资源/MSIX/*.xml
-打包资源/HanCast-ico/
+!打包资源/MSIX/Resources/
 /MSIX/
 
 hancast-backend/mpv_diag.txt

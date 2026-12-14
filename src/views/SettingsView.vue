@@ -90,7 +90,7 @@ function toggleGuardDevices() {
   }
 }
 
-const checkUpdateStatus = ref<'idle' | 'checking' | 'no_update' | 'error'>('idle')
+const checkUpdateStatus = ref<'idle' | 'checking' | 'no_update' | 'error' | 'error_keep'>('idle')
 const exportLogsStatus = ref<'idle' | 'done' | 'error'>('idle')
 
 async function onExportLogs() {
@@ -112,6 +112,11 @@ async function onCheckUpdate() {
   if (result?.has_update) {
     checkUpdateStatus.value = 'idle' // modal will show
   } else if (result && !result.has_update) {
+    if (result.channel === 'store' && result.error === 'store_check_failed') {
+      // 商店查询失败：出口常显，不自动消失，保证用户来得及点
+      checkUpdateStatus.value = 'error_keep'
+      return
+    }
     checkUpdateStatus.value = 'no_update'
     setTimeout(() => { checkUpdateStatus.value = 'idle' }, 2000)
   } else {
@@ -275,27 +280,24 @@ async function onCheckUpdate() {
         </div>
 
         <div class="settings__item">
-          <template v-if="updateStore.storeVersion">
-            <a
-              class="settings__link"
-              href="https://apps.microsoft.com/detail/9nk1xwpg6hd5?launch=true&mode=mini"
-              target="_blank"
-            >
-              {{ t('update.storeHint') }}
-            </a>
-          </template>
-          <template v-else>
-            <button
-              class="settings__link"
-              :disabled="checkUpdateStatus === 'checking'"
-              @click="onCheckUpdate"
-            >
-              <span v-if="checkUpdateStatus === 'checking'">{{ t('update.checking') }}</span>
-              <span v-else-if="checkUpdateStatus === 'no_update'" class="settings__check-result">{{ t('update.latestAlready') }}</span>
-              <span v-else-if="checkUpdateStatus === 'error'" class="settings__check-result settings__check-result--error">{{ t('update.checkFailed') }}</span>
-              <span v-else>{{ t('settings.checkUpdate') }}</span>
-            </button>
-          </template>
+          <button
+            class="settings__link"
+            :disabled="checkUpdateStatus === 'checking'"
+            @click="onCheckUpdate"
+          >
+            <span v-if="checkUpdateStatus === 'checking'">{{ t('update.checking') }}</span>
+            <span v-else-if="checkUpdateStatus === 'no_update'" class="settings__check-result">{{ t('update.latestAlready') }}</span>
+            <span v-else-if="checkUpdateStatus === 'error'" class="settings__check-result settings__check-result--error">{{ t('update.checkFailed') }}</span>
+            <span v-else-if="checkUpdateStatus === 'error_keep'" class="settings__check-result settings__check-result--error">{{ t('update.storeCheckFailed') }}</span>
+            <span v-else>{{ t('settings.checkUpdate') }}</span>
+          </button>
+          <button
+            v-if="checkUpdateStatus === 'error_keep'"
+            class="settings__link"
+            @click="updateStore.openStore()"
+          >
+            {{ t('update.openStore') }}
+          </button>
         </div>
 
         <div class="settings__item">

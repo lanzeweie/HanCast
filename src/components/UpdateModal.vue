@@ -39,6 +39,10 @@ function onDownload() {
 function onDownloadClose() {
   showDownloadModal.value = false
 }
+
+function onOpenStore() {
+  updateStore.openStore()
+}
 </script>
 
 <template>
@@ -46,10 +50,19 @@ function onDownloadClose() {
     <div class="update-content">
       <div class="update-version">
         <span class="update-current">{{ info?.current }}</span>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M5 12h14M12 5l7 7-7 7" />
-        </svg>
-        <span class="update-latest">{{ info?.latest }}</span>
+        <template v-if="info?.latest">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 12h14M12 5l7 7-7 7" />
+          </svg>
+          <span class="update-latest">{{ info.latest }}</span>
+        </template>
+      </div>
+
+      <div v-if="info?.channel === 'store' && info?.is_fallback" class="update-note">
+        {{ t('update.storeFallback') }}
+      </div>
+      <div v-if="info?.mandatory" class="update-note update-note--important">
+        {{ t('update.mandatoryHint') }}
       </div>
 
       <div v-if="changelogPreview" class="update-changelog">
@@ -59,11 +72,17 @@ function onDownloadClose() {
     </div>
 
     <template #actions>
-      <button class="btn-cancel" @click="onIgnore">{{ t('update.ignoreThisVersion') }}</button>
-      <button class="btn-confirm" @click="onDownload">{{ t('update.download') }}</button>
+      <!-- 商店渠道只给商店入口，避免误下绿色包导致双实例抢端口 -->
+      <template v-if="info?.channel === 'store'">
+        <button class="btn-confirm" @click="onOpenStore">{{ t('update.openStore') }}</button>
+      </template>
+      <template v-else>
+        <button class="btn-cancel" @click="onIgnore">{{ t('update.ignoreThisVersion') }}</button>
+        <button class="btn-confirm" @click="onDownload">{{ t('update.download') }}</button>
+      </template>
     </template>
   </Modal>
-  <DownloadModal :visible="showDownloadModal" @close="onDownloadClose" />
+  <DownloadModal v-if="info?.channel !== 'store'" :visible="showDownloadModal" @close="onDownloadClose" />
 </template>
 
 <style scoped>
@@ -99,6 +118,21 @@ function onDownloadClose() {
 .update-version svg {
   color: var(--text-tertiary);
   flex-shrink: 0;
+}
+
+.update-note {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  text-align: left;
+  padding: var(--sp-sm);
+  margin-bottom: var(--sp-sm);
+  background: var(--bg-secondary);
+  border-radius: var(--r-sm);
+}
+
+.update-note--important {
+  color: var(--status-busy);
 }
 
 .update-changelog {

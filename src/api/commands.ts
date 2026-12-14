@@ -7,7 +7,7 @@ import type { MediaInfo } from '@/types/media'
 import type { CastState, CastUrlInfo } from '@/types/cast'
 import type { AppSettings } from '@/types/settings'
 import type { GuardDevicesResponse, GuardSettings } from '@/types/guard'
-import type { UpdateInfo } from '@/types/update'
+import type { UpdateChannel, UpdateInfo } from '@/types/update'
 
 // ── Helpers ──
 
@@ -178,17 +178,24 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
       return {} as T
     case 'check_update':
       return {
+        channel: 'github',
         has_update: false,
         current: '2.1.6',
         latest: '2.1.6',
         url: '',
         body: '',
         source: 'github',
+        mandatory: false,
+        is_fallback: false,
+        error: null,
+        hresult: null,
       } as T
     case 'ignore_update_version':
       return true as T
-    case 'is_store_version':
-      return false as T
+    case 'get_update_channel':
+      return 'github' as T
+    case 'open_store_page':
+      return 'protocol' as T
     case 'export_logs':
       return true as T
     default:
@@ -393,13 +400,16 @@ export async function ignoreUpdateVersion(version: string): Promise<boolean> {
   return invoke<boolean>('ignore_update_version', { version })
 }
 
-// ── Microsoft Store Detection ──
+// ── Update Channel ──
 
-export async function isStoreVersion(): Promise<boolean> {
-  try {
-    const invoke = await initInvoke()
-    return invoke<boolean>('is_store_version')
-  } catch {
-    return false
-  }
+/** 进程内判定好的更新渠道（github / store / off） */
+export async function getUpdateChannel(): Promise<UpdateChannel> {
+  const invoke = await initInvoke()
+  return invoke<UpdateChannel>('get_update_channel')
+}
+
+/** 拉起微软商店详情页；返回 "protocol" 或 "web" */
+export async function openStorePage(): Promise<string> {
+  const invoke = await initInvoke()
+  return invoke<string>('open_store_page')
 }

@@ -46,7 +46,7 @@ function onOpenStore() {
 </script>
 
 <template>
-  <Modal :visible="isVisible" @close="onClose">
+  <Modal :visible="isVisible" :title="t('update.title')" @close="onClose">
     <div class="update-content">
       <div class="update-version">
         <span class="update-current">{{ info?.current }}</span>

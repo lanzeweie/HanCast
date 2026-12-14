@@ -73,14 +73,6 @@ export const useUpdateStore = defineStore('update', () => {
     showModal.value = false
   }
 
-  /** 前往下载页（GitHub 渠道） */
-  function openDownload() {
-    if (updateInfo.value?.url) {
-      window.open(updateInfo.value.url, '_blank')
-    }
-    closeModal()
-  }
-
   /** 拉起微软商店详情页；协议失败回退网页 */
   async function openStore() {
     try {
@@ -141,7 +133,6 @@ export const useUpdateStore = defineStore('update', () => {
     check,
     ignoreVersion,
     closeModal,
-    openDownload,
     openStore,
   }
 })

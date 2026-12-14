@@ -18,7 +18,7 @@ import requests
 from lxml import etree
 from queue import Queue
 from typing import Optional, Dict, List, Callable
-from ..models.device import Device
+from ..models.device import Device, find_avtransport_control_url
 
 logger = logging.getLogger("hancast.dlna")
 
@@ -313,6 +313,10 @@ class DLNAProtocol:
         """设置目标设备（用于控制端模式）"""
         self._device = device
         self._resolve_control_url()
+
+    def has_control_url(self) -> bool:
+        """是否已解析到可用的控制地址"""
+        return bool(self._control_url)
 
     def play(self, media_uri: str = None, metadata: str = ""):
         """播放媒体"""
@@ -850,7 +854,14 @@ class DLNAProtocol:
         if not self._device:
             return
 
-        url = f"http://{self._device.ip}:{self._device.port}/description.xml"
+        # 发现设备时已从描述文档取到控制地址，直接使用
+        if self._device.control_url:
+            self._control_url = self._device.control_url
+            return
+
+        # 兼容没有记录控制地址的设备对象：按发现时公布的地址取描述文档。
+        # 不能写死 /description.xml，三星等设备的描述在别的路径，否则控制地址解析不出来。
+        url = self._device.location or f"http://{self._device.ip}:{self._device.port}/description.xml"
         try:
             # 获取设备描述 XML
             resp = requests.get(url, timeout=5)
@@ -870,17 +881,12 @@ class DLNAProtocol:
                 return
 
             # 查找 AVTransport 服务
-            ns = {"upnp": "urn:schemas-upnp-org:device-1-0"}
-            for service in root.iter('{urn:schemas-upnp-org:device-1-0}service'):
-                service_type = service.findtext('upnp:serviceType', '', ns)
-                if 'AVTransport' in service_type:
-                    control_url = service.findtext('upnp:controlURL', '', ns)
-                    if control_url:
-                        if not control_url.startswith('/'):
-                            control_url = '/' + control_url
-                        self._control_url = f"http://{self._device.ip}:{self._device.port}{control_url}"
-                        logger.debug(f"Control URL: {self._control_url}")
-                        break
+            control_url = find_avtransport_control_url(root, url)
+            if control_url:
+                self._control_url = control_url
+                logger.debug(f"Control URL: {self._control_url}")
+            else:
+                logger.error(f"No AVTransport service on device: {url}")
         except requests.RequestException as req_err:
             logger.error(f"Failed to connect to device {self._device.ip}:{self._device.port}: {req_err}")
         except Exception as e:

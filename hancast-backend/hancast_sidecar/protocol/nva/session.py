@@ -534,6 +534,7 @@ class NvaSession:
         """交给播放器：先设头与标题，再 loadfile，最后解除上一轮的暂停。"""
         self.renderer.set_media_http_headers(BILI_HTTP_HEADERS)
         self.renderer.set_media_title(self.title or "HanCast")
+        self.protocol.set_state_url(url)
         self.renderer.set_media_url(url, start=start)
         self.renderer.set_media_resume()
         logger.info("NVA 已下发播放，等待播放器上报时长")

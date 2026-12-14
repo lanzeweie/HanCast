@@ -407,7 +407,7 @@ class CommandHandler:
 
         # 获取或创建设备会话（每个设备独立的 DLNAProtocol 实例）
         session = self._get_or_create_session(device_id)
-        session.play(media_uri, mime_type)
+        session.play(media_uri, mime_type, self.renderer.get_recast_duration(media_uri))
 
         # 立即推送初始 cast_state_changed 事件到前端
         # 前端依赖此事件识别活跃投屏会话；若仅靠 polling 回调，
@@ -486,11 +486,11 @@ class CommandHandler:
         device_id = params.get("device_id")
         if device_id and device_id in self.device_sessions:
             return self.device_sessions[device_id].get_cast_info()
-        url = self.protocol.get_state_url()
+        transport = self.protocol.get_state_transport_state()
+        url = self.protocol.get_state_url() if transport in ('PLAYING', 'PAUSED_PLAYBACK') else ''
         title = self.protocol.get_state_title()
         duration = self.protocol.get_state_duration()
         position = self.protocol.get_state_position()
-        transport = self.protocol.get_state_transport_state()
         return {
             "url": url or "",
             "title": title or "",
@@ -620,6 +620,7 @@ class CommandHandler:
             self.renderer.set_media_stop()
         self.nva_service.stop()
 
+        self.protocol.set_state_url('')
         self.protocol_mode = protocol
         device_name = self._device_name_for(protocol)
 

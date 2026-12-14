@@ -644,10 +644,12 @@ class CommandHandler:
 
     @staticmethod
     def _parse_version(v: str) -> tuple:
-        """将版本号字符串解析为可比较的元组，忽略非数字前缀"""
+        """将版本号字符串解析为可比较的元组，忽略末尾连续的 .0（2.1.6 == 2.1.6.0）"""
         import re
-        nums = re.findall(r'\d+', v)
-        return tuple(int(n) for n in nums) if nums else (0,)
+        nums = [int(n) for n in re.findall(r'\d+', v)]
+        while len(nums) > 1 and nums[-1] == 0:
+            nums.pop()
+        return tuple(nums) if nums else (0,)
 
     def _check_update(self, params: dict) -> dict:
         """
@@ -664,15 +666,16 @@ class CommandHandler:
         force = params.get("force", False)
         ignored_version = self.config.ignored_update_version
 
-        # 更新源配置: (api_url, timeout)
+        # 更新源配置: (api_url, timeout)。GitHub 走 3 秒硬超时，兼顾国内直连；
+        # Gitee 是同一渠道的镜像源，不是独立更新渠道。
         source_configs = {
             "github": (
                 "https://api.github.com/repos/lanzeweie/HanCast/releases/latest",
-                1,   # GitHub 超时 1 秒
+                (3, 3),
             ),
             "gitee": (
                 "https://gitee.com/api/v5/repos/buxiangqumingzi/han-cast/releases/latest",
-                3,   # Gitee 超时 3 秒
+                (3, 3),
             ),
         }
 
@@ -711,7 +714,8 @@ class CommandHandler:
             "error": "无法连接更新服务器",
         }
 
-    def _fetch_github_release(self, api_url: str, current_version: str, timeout: int = 2) -> Optional[dict]:
+    def _fetch_github_release(self, api_url: str, current_version: str,
+                              timeout=(3, 3)) -> Optional[dict]:
         """从 GitHub/Gitee releases API 获取最新版本"""
         headers = {"Accept": "application/vnd.github.v3+json"}
         resp = requests.get(api_url, headers=headers, timeout=timeout)

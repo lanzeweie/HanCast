@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     一键安装最新打出的 HanCast MSIX 到本机测试（供 一键安装MSIX.bat 调用）。
 #>
@@ -35,6 +35,31 @@ Write-Host "  ========================================" -ForegroundColor Yellow
 Write-Host "  安装包: $($msix.FullName)" -ForegroundColor Cyan
 Write-Host ""
 
+# 从包内清单取 Identity/Name：换发行身份或用 -MsixPath 装别人的包时，不能再写死作者包名
+function Get-PackageIdentityName([string]$Path) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $entry = $zip.GetEntry('AppxManifest.xml')
+        if (-not $entry) { return $null }
+        $reader = New-Object System.IO.StreamReader($entry.Open())
+        try { $manifest = [xml]$reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+    finally { $zip.Dispose() }
+    $identity = $manifest.SelectSingleNode("//*[local-name()='Identity']")
+    if (-not $identity) { return $null }
+    $name = $identity.GetAttribute('Name')
+    if ($name) { return $name }
+    return $null
+}
+
+$packageName = Get-PackageIdentityName $msix.FullName
+if (-not $packageName) {
+    Write-Host "  [ERROR] 无法从清单读取 Identity/Name: $($msix.FullName)" -ForegroundColor Red
+    exit 1
+}
+Write-Host "  包标识: $packageName" -ForegroundColor DarkGray
+
 # 1. 检查签名证书是否已受信任，未信任则提权导入 TrustedPeople
 $cer = Get-ChildItem -LiteralPath $pkgDir -Filter 'HanCast-test-*.cer' -File -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending |
@@ -69,14 +94,14 @@ Write-Host "  [1/3] 结束运行中的 HanCast 进程..." -ForegroundColor Cyan
 }
 
 # 3. 卸载旧版
-Write-Host "  [2/3] 卸载旧版 553787E6.HanCast（如有）..." -ForegroundColor Cyan
-Get-AppxPackage -Name '553787E6.HanCast' -ErrorAction SilentlyContinue | Remove-AppxPackage
+Write-Host "  [2/3] 卸载旧版 $packageName（如有）..." -ForegroundColor Cyan
+Get-AppxPackage -Name $packageName -ErrorAction SilentlyContinue | Remove-AppxPackage
 
 # 4. 安装 MSIX
 Write-Host "  [3/3] 安装 MSIX..." -ForegroundColor Cyan
 Add-AppxPackage -Path $msix.FullName
 
-$installed = Get-AppxPackage -Name '553787E6.HanCast' | Select-Object -First 1
+$installed = Get-AppxPackage -Name $packageName | Select-Object -First 1
 Write-Host ""
 Write-Host "  [OK] 安装成功！" -ForegroundColor Green
 Write-Host "       版本  : $($installed.Version)" -ForegroundColor White

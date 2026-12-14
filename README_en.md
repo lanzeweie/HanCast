@@ -136,11 +136,20 @@ uv run python -m hancast_sidecar.main
 
 ### Production Build
 
-```bash
-npm run tauri build
+Windows release packages are produced by `打包资源/windows-build.ps1` in one run: Nuitka compiles the Sidecar → Tauri compiles the exe → the portable directory is assembled → Inno Setup builds the installer → MSIX is optional.
+
+```powershell
+cd 打包资源
+.\windows-build.ps1
 ```
 
-Build output is located at `src-tauri/target/release/bundle/` (MSI / NSIS installers).
+Output goes to `打包资源\dist\`: the portable build in `win-x64\HanCast\`, installers and MSIX in `packages\`. See [打包资源/PACKAGING.md](打包资源/PACKAGING.md) for options and dependencies.
+
+To build just the executable (no installer):
+
+```bash
+cargo tauri build --no-bundle
+```
 
 > ⚠️ Running `hancast.exe` directly will crash — it depends on the Python Sidecar. Use `npm run tauri dev` for development testing.
 

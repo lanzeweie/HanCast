@@ -438,7 +438,9 @@ if ($autoSign) {
                 $_.HasPrivateKey -and
                 $_.Subject -eq $identityPub -and
                 $_.NotAfter -gt (Get-Date).AddDays(7) -and
-                ($_.EnhancedKeyUsageList | Where-Object { $_.Value -eq '1.3.6.1.5.5.7.3.3' })
+                # EnhancedKeyUsageList 的元素是 PowerShell 包装的 EnhancedKeyUsageRepresentation，
+                # ToString 形如「代码签名 (1.3.6.1.5.5.7.3.3)」，没有可依赖的 ObjectId/Value 属性
+                ("$($_.EnhancedKeyUsageList)" -match '1\.3\.6\.1\.5\.5\.7\.3\.3')
             } |
             Sort-Object NotAfter -Descending |
             Select-Object -First 1

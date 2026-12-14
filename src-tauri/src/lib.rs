@@ -1,4 +1,5 @@
 mod sidecar;
+mod update;
 
 use serde::{Deserialize, Serialize};
 use sidecar::SidecarManager;
@@ -508,20 +509,19 @@ async fn save_guard_settings(
 
 // ── Microsoft Store Detection ──
 
+/// 是否为微软商店正式签名版（供前端与更新检查使用）。
+///
+/// 判定收口在 `update` 模块：Win32 包身份 → Identity.Name → 商店签名。
+/// 绿色包、Inno 安装包与自签名侧载 MSIX 都会回退 GitHub。
 #[tauri::command]
 fn is_store_version() -> bool {
-    let exe_path = std::env::current_exe().ok();
-    if let Some(path) = exe_path {
-        let path_str = path.to_string_lossy().to_lowercase();
-        // 检测条件：
-        // 1. 路径包含 "windowsapps"（微软商店标准路径）
-        // 2. 路径包含 "553787e6.hancast"（MSIX Identity Name）
-        // 3. 路径包含 "build-msix"（本地 MSIX 注册安装）
-        return path_str.contains("windowsapps")
-            || path_str.contains("553787e6.hancast")
-            || path_str.contains("build-msix");
-    }
-    false
+    update::is_store_build()
+}
+
+/// 更新渠道：`github`｜`store`｜`off`（`off` 仅来自调试环境变量）。
+#[tauri::command]
+fn get_update_channel() -> &'static str {
+    update::channel().as_str()
 }
 
 // ── MPV Management ──
@@ -636,7 +636,7 @@ async fn set_autostart_msix(enabled: bool) -> Result<(), String> {
 
 /// 统一获取开机自启状态（根据环境自动选择实现）
 async fn get_autostart_state(app: &tauri::AppHandle) -> bool {
-    if is_store_version() {
+    if update::has_msix_identity() {
         get_autostart_msix().await.unwrap_or(false)
     } else {
         app.autolaunch().is_enabled().unwrap_or(false)
@@ -645,7 +645,7 @@ async fn get_autostart_state(app: &tauri::AppHandle) -> bool {
 
 #[tauri::command]
 async fn get_autostart(app: tauri::AppHandle) -> Result<bool, String> {
-    if is_store_version() {
+    if update::has_msix_identity() {
         // MSIX 环境：使用 WinRT StartupTask API
         get_autostart_msix().await
     } else {
@@ -658,7 +658,7 @@ async fn get_autostart(app: tauri::AppHandle) -> Result<bool, String> {
 
 #[tauri::command]
 async fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    if is_store_version() {
+    if update::has_msix_identity() {
         // MSIX 环境：使用 WinRT StartupTask API（参数通过 uap10:Parameters 传递）
         set_autostart_msix(enabled).await?;
     } else {
@@ -722,7 +722,7 @@ pub fn run() {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let current = get_autostart_state(&app_handle).await;
-                    if is_store_version() {
+                    if update::has_msix_identity() {
                         set_autostart_msix(!current).await.ok();
                     } else {
                         if current {
@@ -910,7 +910,7 @@ pub fn run() {
             // Background task: startup update check (non-blocking, 2s timeout)
             let app_handle_update = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                // 微软商店版本由 Store 自动管理更新，跳过检查
+                // 商店版由 Store 托管更新，不查 GitHub
                 if is_store_version() {
                     eprintln!("[Update] Microsoft Store version — skipping auto-update check");
                     return;
@@ -1071,6 +1071,7 @@ pub fn run() {
             set_mpv_path,
             export_logs,
             is_store_version,
+            get_update_channel,
             get_autostart,
             set_autostart,
         ])

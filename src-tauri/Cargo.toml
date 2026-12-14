@@ -31,4 +31,12 @@ chrono = "0.4"
 windows = { version = "0.62", features = [
     "ApplicationModel",
     "Foundation",
+    # 更新渠道：Store API 与商店拉起
+    "Services_Store",
+    "System",
+    # 包身份判定与 HWND 绑定
+    "Win32_Foundation",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }

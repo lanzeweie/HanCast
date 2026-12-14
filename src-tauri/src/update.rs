@@ -81,7 +81,7 @@ fn channel_override() -> Option<UpdateChannel> {
 fn detect_runtime_identity() -> RuntimeIdentity {
     RuntimeIdentity {
         has_msix_identity: false,
-        channel: UpdateChannel::Github,
+        channel: channel_override().unwrap_or(UpdateChannel::Github),
     }
 }
 
@@ -182,6 +182,7 @@ pub struct StoreCheckOutcome {
 pub enum StoreCheckError {
     WinRt(u32),
     Timeout,
+    #[allow(dead_code)] // 仅非 Windows 分支构造
     WrongChannel,
     NoWindow(String),
     Join(String),
@@ -221,13 +222,13 @@ pub struct UpdateStateStore {
     path: PathBuf,
 }
 
+/// 启动自动检查与设置页手动检查可能并发，状态文件串行写，避免临时文件互相覆盖。
+static STATE_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl UpdateStateStore {
-    pub fn new(app: &AppHandle) -> Self {
-        let path = app
-            .path()
-            .app_data_dir()
-            .map(|dir| dir.join("update_state.json"))
-            .unwrap_or_else(|_| PathBuf::from("update_state.json"));
+    pub fn new(_app: &AppHandle) -> Self {
+        // 与 Python 端共用 %APPDATA%\HanCast；不要用 app_data_dir()，它会再拼一层 bundle id
+        let path = crate::hancast_data_dir().join("update_state.json");
         Self { path }
     }
 
@@ -238,11 +239,15 @@ impl UpdateStateStore {
             .unwrap_or_default()
     }
 
-    /// 原子写：先写临时文件再 rename，失败只记日志，绝不阻塞更新流程。
+    /// 原子写：先建目录、写临时文件再 rename。失败只记日志，绝不阻塞更新流程。
     pub fn save(&self, state: &UpdateState) {
         let Ok(text) = serde_json::to_string_pretty(state) else {
             return;
         };
+        let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let tmp = self.path.with_extension("json.tmp");
         if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, &self.path).is_err() {
             eprintln!("[Update] 无法写入更新状态文件: {}", self.path.display());
@@ -382,8 +387,27 @@ where
                     on_timeout();
                     return Err(StoreCheckError::Timeout);
                 }
+                // STA 线程必须泵消息：WinRT 的完成回调可能投递到本套间的隐藏窗口，
+                // 只 sleep 会让操作永远等不到完成。
+                pump_messages();
                 std::thread::sleep(Duration::from_millis(20));
             }
+        }
+    }
+}
+
+/// 清空当前线程的 Win32 消息队列（STA 等待 WinRT 完成回调时用）。
+#[cfg(target_os = "windows")]
+fn pump_messages() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    };
+
+    unsafe {
+        let mut message = MSG::default();
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
     }
 }
@@ -419,11 +443,16 @@ pub async fn open_store_page_impl() -> Result<&'static str, String> {
             "https://apps.microsoft.com/detail/{STORE_PRODUCT_ID}"
         )))
         .map_err(|e| e.to_string())?;
-        Launcher::LaunchUriAsync(&web)
+        let launched = Launcher::LaunchUriAsync(&web)
             .map_err(|e| e.to_string())?
             .await
             .map_err(|e| e.to_string())?;
-        Ok("web")
+        if launched {
+            Ok("web")
+        } else {
+            // 系统没能拉起浏览器：交给前端 window.open 兜底
+            Err("无法打开微软商店页面".to_string())
+        }
     }
 
     #[cfg(not(target_os = "windows"))]

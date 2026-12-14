@@ -406,6 +406,14 @@ async fn save_settings(
 
 // ── Update Check ──
 
+/// 更新检查的诊断日志：同时进 hancast.log 与 stderr。
+fn log_update(app: &tauri::AppHandle, message: &str) {
+    eprintln!("[Update] {message}");
+    if let Some(logger) = app.try_state::<SessionLogger>() {
+        logger.log(message);
+    }
+}
+
 /// 按渠道分派更新检查。`manual` 区分手动（失败要给出路）与启动自动检查（失败静默）。
 async fn dispatch_update_check(
     app: &tauri::AppHandle,
@@ -461,6 +469,14 @@ async fn dispatch_update_check(
                 }
                 Err(e) => {
                     let hresult = e.hresult();
+                    log_update(
+                        app,
+                        &format!(
+                            "商店更新查询失败：{}（HRESULT {}）",
+                            e.message(),
+                            hresult.as_deref().unwrap_or("无")
+                        ),
+                    );
                     if manual {
                         // 手动检查失败不计入自动降级阈值，前端据此显示「打开微软商店」出口
                         return empty("store", Some("store_check_failed".to_string()), hresult);
@@ -551,14 +567,21 @@ async fn check_update(
     current_version: String,
     force: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    Ok(dispatch_update_check(
+    let value = dispatch_update_check(
         &app,
         &sidecar,
         &current_version,
         force.unwrap_or(false),
         true,
     )
-    .await)
+    .await;
+    // GitHub 渠道失败保持旧行为：让 invoke reject，前端才会提示"检查失败"而不是"已是最新"
+    if value.get("channel").and_then(|v| v.as_str()) == Some("github") {
+        if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
+            return Err(error.to_string());
+        }
+    }
+    Ok(value)
 }
 
 #[tauri::command]

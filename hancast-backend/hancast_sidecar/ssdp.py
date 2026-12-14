@@ -564,17 +564,22 @@ class SSDPService:
                 if sock is None:
                     continue
                 socks.append(sock)
-                for st in search_types:
-                    message = (
-                        "M-SEARCH * HTTP/1.1\r\n"
-                        f"HOST: {SSDP_ADDR}:{SSDP_PORT}\r\n"
-                        "MAN: \"ssdp:discover\"\r\n"
-                        f"MX: {SSDP_MX}\r\n"
-                        f"ST: {st}\r\n"
-                        "\r\n"
-                    )
-                    logger.debug(f"Sending M-SEARCH for {st} via {ip}")
-                    sock.sendto(message.encode(), (SSDP_ADDR, SSDP_PORT))
+                try:
+                    for st in search_types:
+                        message = (
+                            "M-SEARCH * HTTP/1.1\r\n"
+                            f"HOST: {SSDP_ADDR}:{SSDP_PORT}\r\n"
+                            "MAN: \"ssdp:discover\"\r\n"
+                            f"MX: {SSDP_MX}\r\n"
+                            f"ST: {st}\r\n"
+                            "\r\n"
+                        )
+                        logger.debug(f"Sending M-SEARCH for {st} via {ip}")
+                        sock.sendto(message.encode(), (SSDP_ADDR, SSDP_PORT))
+                except OSError as e:
+                    # 断开的 VPN / 不可达网卡发送时报 ENETUNREACH：只跳过这块网卡，
+                    # 不能让整轮搜索（后续网卡的发送与收包）一起放弃
+                    logger.debug(f"M-SEARCH send failed on {ip}: {e}")
             self._collect_search_responses(socks, SSDP_MX + 1)
         except Exception as e:
             logger.error(f"M-SEARCH error: {e}")
@@ -637,7 +642,11 @@ class SSDPService:
                     continue
                 responses.setdefault(self._response_location(data) or data, (data, addr))
         for data, addr in responses.values():
-            self._parse_response(data.decode(), addr)
+            # 个别设备（路由器、打印机）的应答不是 UTF-8；解码或解析失败只丢这一条
+            try:
+                self._parse_response(data.decode(errors='replace'), addr)
+            except Exception as e:
+                logger.debug(f"M-SEARCH response ignored: {e}")
 
     @staticmethod
     def _response_location(data: bytes) -> str:

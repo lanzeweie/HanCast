@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HanCast 的 MSIX 清单模板。
+  build-msix.ps1 会读本文件，把 Identity 的 Name / Publisher / Version 换成当次构建值，
+  写到 build-msix\AppxManifest.xml 再打包。不要手改生成出来的那份。
+
+  应用文件平铺在 VFS\ 下（与绿色包目录完全一致）：
+    VFS\HanCast.exe / hancast-sidecar.exe / *.dll / *.pyd / hancast_sidecar\xml\ / mpv\
+
+  Identity：
+    Name / Publisher 取自 Partner Center 分配的产品标识（Store ID 9NK1XWPG6HD5）。
+    签名证书的 Subject 必须与 Publisher 一字不差，否则安装报 0x80073D2C。
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  IgnorableNamespaces="uap uap10 rescap desktop">
+
+  <Identity Name="553787E6.HanCast"
+            Publisher="CN=682603F3-E654-46AF-88D2-004B86667556"
+            Version="1.0.0.0"
+            ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>ms-resource:///Resources/AppDisplayName</DisplayName>
+    <PublisherDisplayName>涵涵</PublisherDisplayName>
+    <Description>局域网投屏工具，支持 DLNA/UPnP 协议，将媒体文件投屏到智能电视等设备。</Description>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:PackageIntegrity>
+      <uap10:Content Enforcement="on" />
+    </uap10:PackageIntegrity>
+  </Properties>
+
+  <Resources>
+    <Resource Language="zh-CN" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Applications>
+    <Application Id="HANCAST"
+                 Executable="VFS\HanCast.exe"
+                 EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements BackgroundColor="transparent"
+                          DisplayName="ms-resource:///Resources/AppDisplayName"
+                          Square150x150Logo="Assets\HANCAST-Square150x150Logo.png"
+                          Square44x44Logo="Assets\HANCAST-Square44x44Logo.png"
+                          Description="局域网投屏工具">
+        <uap:DefaultTile Wide310x150Logo="Assets\HANCAST-Wide310x150Logo.png"
+                         Square310x310Logo="Assets\HANCAST-Square310x310Logo.png"
+                         Square71x71Logo="Assets\HANCAST-Square71x71Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask"
+                           Executable="VFS\HanCast.exe"
+                           EntryPoint="Windows.FullTrustApplication"
+                           uap10:Parameters="--autostart">
+          <desktop:StartupTask TaskId="HanCastStartup"
+                               Enabled="false"
+                               DisplayName="ms-resource:///Resources/AppDisplayName" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <Capability Name="internetClientServer" />
+    <Capability Name="privateNetworkClientServer" />
+  </Capabilities>
+
+</Package>

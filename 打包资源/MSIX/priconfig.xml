@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  makepri 的索引配置。AlternateForm 故意留空：这样 makepri 会从文件名的
+  altform-unplated / targetsize-NN 后缀自动派生变体，任务栏图标才不会被补一块彩色底板。
+
+  不要在这个文件上跑 "makepri createconfig"，它会把默认限定符重写掉并丢掉 AlternateForm。
+-->
+<resources targetOsVersion="10.0.0" majorVersion="1">
+	<index root="\" startIndexAt="Assets.resfiles">
+		<default>
+			<qualifier name="Language" value="en-US"/>
+			<qualifier name="Contrast" value="standard"/>
+			<qualifier name="Scale" value="100"/>
+			<qualifier name="HomeRegion" value="001"/>
+			<qualifier name="TargetSize" value="256"/>
+			<qualifier name="LayoutDirection" value="LTR"/>
+			<qualifier name="Theme" value="dark"/>
+			<qualifier name="AlternateForm" value=""/>
+			<qualifier name="DXFeatureLevel" value="DX9"/>
+			<qualifier name="Configuration" value=""/>
+			<qualifier name="DeviceFamily" value="Universal"/>
+			<qualifier name="Custom" value=""/>
+		</default>
+		<indexer-config type="RESFILES" qualifierDelimiter="."/>
+		<indexer-config type="RESW" convertDotsToSlashes="false"/>
+	</index>
+</resources>

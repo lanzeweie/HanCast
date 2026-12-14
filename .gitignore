@@ -88,8 +88,10 @@ scripts/claude-backend.bat
 scripts/claude-knowledge.bat
 scripts/claude-dashboard.bat
 
-# 打包资源（整目录不进版本库，含脚本/证书/商店配置/构建产物）
-打包资源/
+# 打包资源：构建脚本与说明进版本库；构建产物、图标素材、MSIX 打包目录不进
+打包资源/dist/
+打包资源/MSIX/
+打包资源/HanCast-ico/
 MSIX/
 
 hancast-backend/mpv_diag.txt

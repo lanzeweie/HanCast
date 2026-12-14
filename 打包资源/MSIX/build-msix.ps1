@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     HanCast MSIX 打包：把绿色包目录重新封装成 MSIX。
 
@@ -438,7 +438,7 @@ if ($autoSign) {
                 $_.HasPrivateKey -and
                 $_.Subject -eq $identityPub -and
                 $_.NotAfter -gt (Get-Date).AddDays(7) -and
-                ($_.EnhancedKeyUsageList | Where-Object { $_.ObjectId -eq '1.3.6.1.5.5.7.3.3' })
+                ($_.EnhancedKeyUsageList | Where-Object { $_.Value -eq '1.3.6.1.5.5.7.3.3' })
             } |
             Sort-Object NotAfter -Descending |
             Select-Object -First 1

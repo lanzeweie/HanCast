@@ -1,4 +1,4 @@
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { defineStore } from 'pinia'
 import type { UpdateChannel, UpdateInfo } from '@/types/update'
 import {
@@ -16,8 +16,6 @@ export const useUpdateStore = defineStore('update', () => {
   const loading = ref(false)
   const error = ref('')
   const channel = ref<UpdateChannel>('github')
-  /** 兼容旧调用方：是否商店渠道 */
-  const storeVersion = computed(() => channel.value === 'store')
 
   let unlistenFns: UnlistenFn[] = []
   let listenersSetup = false
@@ -140,7 +138,6 @@ export const useUpdateStore = defineStore('update', () => {
     loading,
     error,
     channel,
-    storeVersion,
     check,
     ignoreVersion,
     closeModal,

@@ -274,6 +274,21 @@ class NvaSession:
 
     # ── 命令 ──
 
+    def _cmd_GetTvInfo(self, counter, params):
+        """App 建连后查询电视信息；名称字段为空时 App 会显示拼装名。
+
+        名称回退、前缀规则统一走 config.get_nva_name()，与 description.xml 一致。
+        NVA 未公开 GetTvInfo 的字段名，带上客户端可能读取的名称键，多余键会被忽略。
+        """
+        config = getattr(self._service, "config", None)
+        name = config.get_nva_name() if config is not None else ""
+        self.send_response(counter, {
+            "tvName": name,
+            "name": name,
+            "deviceName": name,
+            "friendlyName": name,
+        })
+
     def _cmd_GetVolume(self, counter, params):
         volume = _as_int(self.protocol.get_state_volume(), 100)
         self.send_response(counter, {"volume": volume})

@@ -374,6 +374,7 @@ class MPVRenderer(Renderer):
         self._pending_fit = False  # 是否有待按新视频比例调整窗口
         self._last_applied_rect = None  # 最近一次已适配/记录的客户区矩形
         self._is_fullscreen = False
+        self._restore_fullscreen = False  # 空闲前是全屏：下次起播时恢复
         # 空闲隐藏复用：首次起播后启用 force-window=yes，进入 idle 时隐藏窗口而非销毁，
         # 下次投屏先在隐藏态按新视频比例摆好位置再 SW_SHOW，避免屏幕正中闪现再瞬移。
         self._force_window_enabled = False
@@ -544,6 +545,8 @@ class MPVRenderer(Renderer):
             self._playback_ready = False
             self._video_dims = None
             self._last_applied_rect = None
+            self._is_fullscreen = False
+            self._restore_fullscreen = False
         self.send_command(
             ['observe_property', ObserveProperty.volume.value, 'volume'])
         self.send_command(
@@ -625,9 +628,11 @@ class MPVRenderer(Renderer):
                 if data is not None:
                     self.set_state_subtitle(data)
             elif res['id'] == ObserveProperty.fullscreen.value:
-                was_fs = self._is_fullscreen
-                self._is_fullscreen = bool(res.get('data'))
-                if was_fs and not self._is_fullscreen:
+                with self._win_lock:
+                    was_fs = self._is_fullscreen
+                    self._is_fullscreen = bool(res.get('data'))
+                    left_fs = was_fs and not self._is_fullscreen
+                if left_fs:
                     self._win_event.set()
             elif res['id'] == ObserveProperty.video_out_params.value:
                 data = res.get('data')
@@ -677,12 +682,15 @@ class MPVRenderer(Renderer):
                 self.set_state_stop()
                 if os.name == 'nt':
                     # 空闲时隐藏窗口而非销毁，下次投屏先在隐藏态摆位再显示，避免闪烁
-                    if self._is_fullscreen:
-                        self.send_command(['set_property', 'fullscreen', False])
                     with self._win_lock:
+                        exit_fullscreen = self._is_fullscreen
+                        if exit_fullscreen:
+                            self._restore_fullscreen = True
                         self._video_dims = None
                         self._playback_ready = False
                         self._want_hide = True
+                    if exit_fullscreen:
+                        self.send_command(['set_property', 'fullscreen', False])
                     self._win_event.set()
             elif res['event'] == 'playback-restart':
                 if os.name == 'nt':
@@ -867,6 +875,19 @@ class MPVRenderer(Renderer):
                 logger.error(f"AssignProcessToJobObject exception: {e}")
                 return False
 
+    def _restore_fullscreen_if_needed(self) -> bool:
+        """消费空闲前的全屏记忆并补回 mpv；命令发不出去时不留下假全屏态。"""
+        with self._win_lock:
+            if not self._restore_fullscreen:
+                return False
+            self._restore_fullscreen = False
+            # 先记全屏态，避免 observe 回包前把全屏后的矩形写进窗口记忆
+            self._is_fullscreen = True
+        if not self.send_command(['set_property', 'fullscreen', True]):
+            with self._win_lock:
+                self._is_fullscreen = False
+        return True
+
     def _track_player_window(self):
         """记住播放器窗口位置与横/竖屏大小，并在切视频时按视频宽高比自适应。
 
@@ -897,6 +918,7 @@ class MPVRenderer(Renderer):
             with self._win_lock:
                 hidden_hwnd = self._hidden_hwnd
                 want_hide = self._want_hide
+                is_fullscreen = self._is_fullscreen
 
             is_hidden = False
             if hidden_hwnd is not None:
@@ -940,7 +962,7 @@ class MPVRenderer(Renderer):
                         self._pending_fit = True
 
             if not is_hidden and (
-                self._is_fullscreen or _user32.IsIconic(hwnd) or _user32.IsZoomed(hwnd)
+                is_fullscreen or _user32.IsIconic(hwnd) or _user32.IsZoomed(hwnd)
             ):
                 continue  # 全屏/最小化/最大化的矩形不是用户调好的窗口尺寸
 
@@ -988,9 +1010,13 @@ class MPVRenderer(Renderer):
                     # 仅当 video_dims 没在计算期间又变了时清除 pending
                     if self._video_dims == video_dims:
                         self._pending_fit = False
+                self._restore_fullscreen_if_needed()
                 continue
 
             if video_dims is None:
+                continue
+
+            if playback_ready and self._restore_fullscreen_if_needed():
                 continue
 
             x, y, w, h = rect

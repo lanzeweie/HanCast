@@ -98,7 +98,7 @@
   -->
   <Extensions>
     <desktop2:Extension Category="windows.firewallRules">
-      <desktop2:FirewallRules Executable="hancast-sidecar.exe">
+      <desktop2:FirewallRules Executable="VFS\hancast-sidecar.exe">
         <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="domainAndPrivate" />
         <desktop2:Rule Direction="in" IPProtocol="UDP" Profile="domainAndPrivate" />
       </desktop2:FirewallRules>

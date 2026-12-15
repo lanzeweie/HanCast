@@ -17,6 +17,7 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
   IgnorableNamespaces="uap uap10 rescap desktop">
 
   <Identity Name="553787E6.HanCast"
@@ -74,5 +75,34 @@
     <Capability Name="internetClientServer" />
     <Capability Name="privateNetworkClientServer" />
   </Capabilities>
+
+  <!--
+    防火墙例外。不加这段，每次版本更新都会重新弹一次「是否允许访问网络」。
+
+    原因：Windows 防火墙按 exe 的完整路径识别程序，而 MSIX 每次升级都装进新目录
+    （..._<版本号>_x64__<发布者哈希>\），路径一变就成了陌生程序。用户在弹窗里点出来的
+    规则也不归包所有，旧版本目录删掉后只会剩下指向空路径的死条目。
+
+    desktop2:FirewallRules 是包级扩展（不属于某个 Application）：规则归包所有，
+    部署与更新时按当前包路径导入。
+
+    - 只针对 hancast-sidecar.exe。HanCast.exe 是 Tauri 外壳，不监听任何端口。
+    - **不写 LocalPortMin/Max**：媒体服务器每次启动都用 _find_free_port() 挑随机端口
+      （media\server.py），DLNA 的 8080 被占用时也会回落到随机端口（protocol\server.py）。
+      写死端口必然漏掉其中一种。省略端口 = 该 exe 在指定网络下的全部 TCP/UDP 入站放行，
+      等价于用户在弹窗里点「允许」。
+    - TCP 覆盖 DLNA/协议服务与媒体流；UDP 覆盖 SSDP（ssdp.py 绑 0.0.0.0:1900，
+      收电视的 M-SEARCH）。
+    - Profile 用 domainAndPrivate：家用与公司域都算可信局域网；public 不放行，
+      否则连上咖啡店 WiFi 时同网段任何人都能拉你的媒体流。
+  -->
+  <Extensions>
+    <desktop2:Extension Category="windows.firewallRules">
+      <desktop2:FirewallRules Executable="hancast-sidecar.exe">
+        <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="domainAndPrivate" />
+        <desktop2:Rule Direction="in" IPProtocol="UDP" Profile="domainAndPrivate" />
+      </desktop2:FirewallRules>
+    </desktop2:Extension>
+  </Extensions>
 
 </Package>

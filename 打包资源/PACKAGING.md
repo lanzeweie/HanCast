@@ -2,6 +2,8 @@
 
 三端产物（绿色版、exe 安装版、MSIX 版）统一从 `打包资源\` 产出，全部落到 `打包资源\dist\packages\`。
 
+发布 GitHub Release 时只上传 `portable.zip` 与 `setup.exe`，`.msix` 与 `.cer` 不用上传。
+
 ---
 
 ## 一、总览
@@ -85,6 +87,7 @@ cd 打包资源\MSIX
 | Inno Setup 报 `EndUpdateResource failed (110)` | Defender 实时防护正在扫描刚生成的 Setup.exe | 脚本内置 5 秒后自动重试一次 |
 | Nuitka 报 `LINK : fatal error LNK1104` 且路径中文乱码（`鎵撳寘璧勬簮`） | MSVC `link.exe` 按系统 ANSI(GBK) 解析 `.lnk` 响应文件，而 Nuitka 以 UTF-8 写入中文 `--output-dir` | 脚本先输出到纯 ASCII 的 `hancast-backend\build`，编译完再自动移入 `打包资源\dist\nuitka` 并清理临时目录 |
 | Nuitka 产物内含 `types/` 目录导致运行时模块冲突 | 第三方依赖带入同名目录覆盖内置 `types` | 脚本在组装前自动删除 `types/` 目录 |
+| MSIX 更新后又弹「是否允许访问网络」，防火墙列表堆出多条同名规则 | 防火墙按 exe **完整路径**识别程序，而 MSIX 每次升级都装进新目录（`..._<版本号>_x64__<发布者哈希>\`），路径一变就当陌生程序；弹窗里点出来的规则不归包所有，旧目录删掉后只剩死条目 | 清单声明包级 `desktop2:FirewallRules`，只针对 `hancast-sidecar.exe`（`HanCast.exe` 是 Tauri 外壳不监听），**不写端口**——媒体服务器每次随机端口、8080 被占用也回落随机，写死必漏；`Profile="domainAndPrivate"` |
 
 ---
 

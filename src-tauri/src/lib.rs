@@ -799,6 +799,17 @@ async fn set_autostart_msix(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+// 非 Windows 没有 MSIX 身份，`has_msix_identity()` 恒为 false；保留同名实现让调用点无需 cfg
+#[cfg(not(target_os = "windows"))]
+async fn get_autostart_msix() -> Result<bool, String> {
+    Err("MSIX StartupTask 仅支持 Windows".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn set_autostart_msix(_enabled: bool) -> Result<(), String> {
+    Err("MSIX StartupTask 仅支持 Windows".to_string())
+}
+
 /// 统一获取开机自启状态（根据环境自动选择实现）
 async fn get_autostart_state(app: &tauri::AppHandle) -> bool {
     if update::has_msix_identity() {

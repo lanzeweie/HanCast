@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=HanCast
+Comment=跨平台无线投屏与接收端应用
+Exec=HanCast
+Icon=HanCast
+Terminal=false
+Categories=AudioVideo;
+StartupWMClass=HanCast

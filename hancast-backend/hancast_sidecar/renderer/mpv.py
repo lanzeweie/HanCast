@@ -1063,6 +1063,17 @@ class MPVRenderer(Renderer):
                 '--auto-window-resize=no',
             ]
 
+            # Linux 随包 mpv 不会自动读取同级的 portable_config；显式指定配置目录，
+            # 并覆盖 thumbfast 配置里仅适用于 Windows mpv.net 的 mpv_path。
+            if sys.platform.startswith('linux'):
+                mpv_path = os.path.abspath(self.path)
+                portable_config = os.path.join(os.path.dirname(mpv_path), 'portable_config')
+                if os.path.isdir(portable_config):
+                    params += [
+                        f'--config-dir={portable_config}',
+                        f'--script-opts=thumbfast-mpv_path={mpv_path}',
+                    ]
+
             # set darwin only options
             if sys.platform == 'darwin':
                 params += [

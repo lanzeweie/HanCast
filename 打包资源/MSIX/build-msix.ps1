@@ -67,7 +67,7 @@ $pkgJson       = Join-Path $repoRoot 'package.json'
 $buildDir      = Join-Path $msixDir 'build-msix'
 $vfsDir        = Join-Path $buildDir 'VFS'
 $assetsDir     = Join-Path $buildDir 'Assets'
-$iconDir       = Join-Path $resRoot 'HanCast-ico'               # 上游图标源（含商店全套命名）
+$iconDir       = Join-Path $resRoot 'HanCast-ico'               # 图标总目录（MSIX 商店命名 + Linux hicolor 尺寸）
 $stageDir      = Join-Path $resRoot 'dist/win-x64/HanCast'
 $packagesDir   = Join-Path $resRoot 'dist/packages'
 $manifestTpl   = Join-Path $msixDir 'AppxManifest.xml'
@@ -317,8 +317,9 @@ if (-not (Test-Path -LiteralPath $iconDir)) {
 if (Test-Path -LiteralPath $assetsDir) { Remove-Item -LiteralPath $assetsDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
 
+# 大小写敏感：只取大写 HANCAST-* / StoreLogo* 商店图标，排除 Linux 的 HanCast-<size>.png
 $iconFiles = @(Get-ChildItem -LiteralPath $iconDir -File -Filter '*.png' |
-    Where-Object { $_.Name -like 'HANCAST-*' -or $_.Name -like 'StoreLogo*' })
+    Where-Object { $_.Name -clike 'HANCAST-*' -or $_.Name -clike 'StoreLogo*' })
 if ($iconFiles.Count -eq 0) {
     Write-Err "$iconDir 里没有商店图标（HANCAST-* / StoreLogo*）"
     exit 1

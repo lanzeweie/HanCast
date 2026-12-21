@@ -95,6 +95,43 @@ fn find_sidecar_binary(resource_dir: &std::path::Path) -> Result<std::path::Path
     ))
 }
 
+/// 依次从 Tauri 资源目录和主程序所在目录定位 Sidecar。
+///
+/// 裸目录/portable tar 运行时，resource_dir 在不同桌面环境中的返回值不完全一致；
+/// current_exe().parent() 是发布包根目录的可靠兜底。
+#[cfg(not(debug_assertions))]
+fn resolve_sidecar(app: &AppHandle) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let mut search_dirs: Vec<std::path::PathBuf> = Vec::new();
+
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        search_dirs.push(resource_dir);
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let exe_dir = exe_dir.to_path_buf();
+            if !search_dirs.iter().any(|dir| dir == &exe_dir) {
+                search_dirs.push(exe_dir);
+            }
+        }
+    }
+
+    if search_dirs.is_empty() {
+        return Err("Failed to determine sidecar resource directory".to_string());
+    }
+
+    let mut errors = Vec::new();
+    for dir in &search_dirs {
+        eprintln!("[Sidecar] resource_dir candidate: {:?}", dir);
+        match find_sidecar_binary(dir) {
+            Ok(path) => return Ok((dir.clone(), path)),
+            Err(err) => errors.push(err),
+        }
+    }
+
+    Err(errors.join("\n\n"))
+}
+
 /// Manages the Python sidecar process.
 ///
 /// Communicates via stdin/stdout JSON protocol:
@@ -141,22 +178,14 @@ impl SidecarManager {
             {
                 // Nuitka standalone 需要工作目录为依赖所在目录
                 // 依赖文件平铺在 resource_dir 根目录（*.dll, *.pyd, hancast_sidecar/ 等）
-                let resource_dir = app
-                    .path()
-                    .resource_dir()
-                    .map_err(|e| format!("Failed to get resource dir: {e}"))?;
-
-                eprintln!("[Sidecar] resource_dir: {:?}", resource_dir);
-
-                // 模糊查找 hancast-sidecar- 开头的可执行文件（自动适配任意平台 triple）
-                let sidecar_path = find_sidecar_binary(&resource_dir)?;
+                let (resource_dir, sidecar_path) = resolve_sidecar(&app)?;
                 eprintln!("[Sidecar] Found sidecar: {:?}", sidecar_path);
 
                 // 使用 command() + 绝对路径，绕过 sidecar() 的目录剥离问题
                 // current_dir 设为 sidecar 同级目录，确保 DLL/SO 依赖能正确加载
                 let work_dir = sidecar_path
                     .parent()
-                    .unwrap_or(&resource_dir)
+                    .unwrap_or(resource_dir.as_path())
                     .to_path_buf();
 
                 app.shell()

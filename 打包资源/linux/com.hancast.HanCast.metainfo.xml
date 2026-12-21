@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream 元数据：GNOME「软件」等商店靠它识别已安装应用。
+     @VERSION@ 与 @DATE@ 由 linux-build.sh 在组装发布目录时注入。 -->
+<component type="desktop-application">
+  <id>com.hancast.HanCast</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>HanCast</name>
+  <summary>跨平台无线投屏与接收端应用</summary>
+  <developer id="com.hancast">
+    <name>lanzeweie</name>
+  </developer>
+  <description>
+    <p>
+      HanCast 是一款开源跨平台无线投屏与接收端应用。它可以将本地视频、音频、图片或网络链接
+      一键投屏到智能电视等 DLNA 设备，也可以让电脑作为 DLNA 接收端，接收手机 App 的投屏请求。
+    </p>
+    <ul>
+      <li>发送投屏：支持本地文件、HTTP/HTTPS 直链和 B 站视频链接</li>
+      <li>接收投屏：内置 MPV 播放器，兼容常见媒体格式</li>
+      <li>投屏控制：实时预览、音量与进度调节、一键停止、多设备控制</li>
+      <li>投屏安全：新设备确认、超时自动拒绝、信任设备管理</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">com.hancast.HanCast.desktop</launchable>
+  <icon type="stock">HanCast</icon>
+  <url type="homepage">https://github.com/lanzeweie/HanCast</url>
+  <url type="bugtracker">https://github.com/lanzeweie/HanCast/issues</url>
+  <categories>
+    <category>AudioVideo</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

@@ -80,6 +80,9 @@ Macast-main/
 # ── MPV 播放器 (外部依赖，不纳入版本控制) ──
 mpv/
 
+# Linux mpv AppImage 属外部二进制，只放本地，禁止提交/推送
+打包资源/linux/mpv/
+
 .understand-anything/
 
 # Claude Code 专用启动脚本（本地使用）

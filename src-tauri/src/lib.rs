@@ -184,6 +184,31 @@ fn close_window(window: tauri::Window) {
     window.hide().ok();
 }
 
+/// 显示主窗口并尽量置顶。
+/// Linux 下 tao 的 set_focus 会检查窗口当前可见/最小化状态，show()/unminimize()
+/// 是异步入队，紧跟着调用 set_focus 常被直接跳过，结果窗口只显示不置顶；
+/// 因此 Linux 下延迟到 GTK 状态稳定后再聚焦，并临时置顶一次把窗口提到最前。
+fn show_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+
+    #[cfg(target_os = "linux")]
+    {
+        let window = window.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_focus();
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let _ = window.set_always_on_top(false);
+        });
+    }
+}
+
 // ── Device management ──
 
 #[tauri::command]
@@ -754,6 +779,7 @@ fn protocol_menu_label(protocol: &str) -> String {
 }
 
 /// MSIX StartupTask ID（与 AppxManifest.xml 中的 TaskId 一致）
+#[cfg(target_os = "windows")]
 const STARTUP_TASK_ID: &str = "HanCastStartup";
 
 // ── Autostart ──
@@ -799,12 +825,82 @@ async fn set_autostart_msix(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// 非 Windows 平台不存在 MSIX StartupTask，保留平台分支所需的最小兜底。
+#[cfg(not(target_os = "windows"))]
+async fn get_autostart_msix() -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn set_autostart_msix(_enabled: bool) -> Result<(), String> {
+    Err("MSIX 开机自启仅支持 Windows".to_string())
+}
+
 /// 统一获取开机自启状态（根据环境自动选择实现）
 async fn get_autostart_state(app: &tauri::AppHandle) -> bool {
     if update::has_msix_identity() {
         get_autostart_msix().await.unwrap_or(false)
     } else {
         app.autolaunch().is_enabled().unwrap_or(false)
+    }
+}
+
+/// 补全 Linux 自启条目的图标与含空格路径的 Exec 引号。
+/// tauri-plugin-autostart 底层的 auto-launch 不写 Icon=，GNOME 的“开机启动程序”
+/// 因此显示占位图；路径含空格时 Exec 也会被拆开。
+#[cfg(target_os = "linux")]
+fn patch_linux_autostart_entry() {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let desktop_path = home
+        .join(".config")
+        .join("autostart")
+        .join("HanCast.desktop");
+    let Ok(content) = fs::read_to_string(&desktop_path) else {
+        return;
+    };
+
+    let icon = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .map(|dir| dir.join("icons").join("HanCast-256.png"))
+        })
+        .filter(|path| path.is_file())
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "HanCast".to_string());
+
+    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+    let mut has_icon = false;
+    for line in &mut lines {
+        if let Some(value) = line.strip_prefix("Icon=") {
+            has_icon = true;
+            if value.trim().is_empty() {
+                *line = format!("Icon={icon}");
+            }
+        }
+    }
+    if !has_icon {
+        lines.push(format!("Icon={icon}"));
+    }
+
+    if let Some(exe) = std::env::current_exe()
+        .ok()
+        .map(|path| path.display().to_string())
+        .filter(|path| path.contains(' '))
+    {
+        for line in &mut lines {
+            if let Some(rest) = line.strip_prefix("Exec=") {
+                if rest.starts_with(&exe) && !rest.starts_with('"') {
+                    *line = format!("Exec=\"{exe}\"{}", &rest[exe.len()..]);
+                }
+            }
+        }
+    }
+
+    let mut updated = lines.join("\n");
+    updated.push('\n');
+    if updated != content {
+        let _ = fs::write(&desktop_path, updated);
     }
 }
 
@@ -832,6 +928,8 @@ async fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
             app.autolaunch()
                 .enable()
                 .map_err(|e| e.to_string())?;
+            #[cfg(target_os = "linux")]
+            patch_linux_autostart_entry();
         } else {
             app.autolaunch()
                 .disable()
@@ -855,17 +953,11 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 当第二个实例启动时，聚焦到已运行的窗口
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }))
         .on_menu_event(|app, event| {
             if event.id() == "show" {
-                if let Some(window) = app.get_webview_window("main") {
-                    window.show().ok();
-                    window.set_focus().ok();
-                }
+                show_main_window(app);
             } else if event.id() == "copy_cast_url" {
                 // 从状态中读取完整 URL 并复制到剪贴板
                 if let Some(state) = app.try_state::<CastUrlState>() {
@@ -894,6 +986,8 @@ pub fn run() {
                             app_handle.autolaunch().disable().ok();
                         } else {
                             app_handle.autolaunch().enable().ok();
+                            #[cfg(target_os = "linux")]
+                            patch_linux_autostart_entry();
                         }
                     }
                     // 通知前端同步状态
@@ -903,6 +997,10 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // 旧版本生成的自启条目缺少图标，启动时补全一次
+            #[cfg(target_os = "linux")]
+            patch_linux_autostart_entry();
+
             // 初始化会话日志（写入与 sidecar 共用的 %APPDATA%\HanCast\logs\hancast.log）
             let logger = SessionLogger::new(&hancast_data_dir().join("logs"));
             logger.log("=== HanCast 启动 ===");
@@ -1000,8 +1098,7 @@ pub fn run() {
 
                 // 根据启动参数决定是否显示窗口
                 if !should_start_minimized {
-                    let _ = window.show();
-                    let _ = window.set_focus();
+                    show_main_window(app.handle());
                 }
             }
 
@@ -1061,13 +1158,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            // 始终先 show + unminimize，再 set_focus，确保各平台行为一致
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
+                        show_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;

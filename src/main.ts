@@ -13,6 +13,9 @@ import './styles/global.css'
   const mode = localStorage.getItem('hancast-theme') || 'system'
   const isDark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light')
+  if (navigator.userAgent.includes('Linux')) {
+    document.documentElement.setAttribute('data-platform', 'linux')
+  }
 })()
 
 const i18n = createI18n({

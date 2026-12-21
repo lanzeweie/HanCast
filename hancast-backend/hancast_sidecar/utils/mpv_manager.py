@@ -100,15 +100,17 @@ class MpvManager:
             {install_dir}/
             ├── hancast-sidecar.exe
             ├── HanCast.exe
-            ├── mpv/mpv.exe
+            ├── mpv/mpv.exe（Windows）或 mpv/mpv（Linux）
             ├── hancast_sidecar/
             └── *.dll, *.pyd
 
         开发环境:
             项目根/
-            ├── mpv/mpv.exe
+            ├── mpv/mpv.exe（Windows）或 mpv/mpv（Linux）
             └── hancast-backend/hancast_sidecar/utils/mpv_manager.py
         """
+        mpv_name = "mpv.exe" if os.name == "nt" else "mpv"
+
         # 尝试多个可能的路径
         candidates = [
             os.getcwd(),  # Rust 设置的 current_dir
@@ -116,7 +118,7 @@ class MpvManager:
         ]
 
         for path in candidates:
-            mpv_path = os.path.join(path, "mpv", "mpv.exe")
+            mpv_path = os.path.join(path, "mpv", mpv_name)
             logger.info(f"[MPV Manager] Checking: {mpv_path}")
             if os.path.isfile(mpv_path):
                 logger.info(f"[MPV Manager] Found mpv at: {path}")

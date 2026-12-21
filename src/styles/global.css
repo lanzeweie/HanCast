@@ -28,6 +28,12 @@ body {
   height: 100%;
 }
 
+/* Windows 由 DWM 裁切圆角；Linux 无边框窗口需要在 WebView 内自行裁切。 */
+html[data-platform="linux"] #app {
+  overflow: hidden;
+  border-radius: 8px;
+}
+
 /* ── Scrollbar ── */
 ::-webkit-scrollbar {
   width: 6px;

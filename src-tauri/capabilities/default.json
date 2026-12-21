@@ -10,6 +10,7 @@
     "core:window:allow-hide",
     "core:window:allow-show",
     "core:window:allow-set-focus",
+    "core:window:allow-start-dragging",
     "core:event:default",
     "shell:allow-open",
     "clipboard-manager:allow-write-text",

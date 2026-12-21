@@ -73,14 +73,22 @@ class DeviceCastSession:
         else:
             self.start_poll()
 
-    def stop(self) -> None:
-        """停止播放"""
+    def stop(self, notify_remote: bool = True) -> None:
+        """停止播放
+
+        本地状态无条件清理；远端可能已离线，Stop 通知失败不能阻断清理。
+        notify_remote=False 用于设备已确认离线、无需再发 Stop 的场景。
+        """
         with self._media_lock:
             self._media_generation += 1
             self._media_uri = None
         self.stop_poll()
-        self.protocol.stop()
         self.cast_state.status = "idle"
+        if notify_remote:
+            try:
+                self.protocol.stop()
+            except Exception as e:
+                logger.warning(f"Failed to notify device stop: {e}")
 
     def pause(self) -> None:
         """暂停播放"""

@@ -371,12 +371,20 @@ class DLNAProtocol:
         return False
 
     def stop(self):
-        """停止播放"""
+        """停止播放。
+
+        远端可能已经离线，Stop 只是尽力通知：失败只记日志不抛出，
+        否则调用方会卡在清理之前，本地投屏会话永远删不掉。
+        """
         if self._device:
-            self._send_action(
-                NS_AVTRANSPORT, "Stop",
-                {"InstanceID": 0}
-            )
+            try:
+                self._send_action(
+                    NS_AVTRANSPORT, "Stop",
+                    {"InstanceID": 0},
+                    timeout=(2, 5),
+                )
+            except Exception as e:
+                logger.warning(f"Remote Stop failed (device may be offline): {e}")
         self.set_state('TransportState', 'STOPPED')
 
     def pause(self):
@@ -963,7 +971,7 @@ class DLNAProtocol:
             logger.error(f"GetVolume failed: {e}")
             return {}
 
-    def _send_action(self, service: str, action: str, params: dict):
+    def _send_action(self, service: str, action: str, params: dict, timeout=10):
         """发送 SOAP 请求"""
         if not self._control_url:
             logger.debug("No control URL, skip action: %s", action)
@@ -1000,7 +1008,7 @@ class DLNAProtocol:
                 self._control_url,
                 data=xml_data,
                 headers=headers,
-                timeout=10,
+                timeout=timeout,
             )
             response.raise_for_status()
         except requests.RequestException as e:

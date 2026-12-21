@@ -186,6 +186,7 @@ class CommandHandler:
         # 设置回调
         self.ssdp.set_callbacks(
             on_device_found=self._on_device_found,
+            on_device_lost=self._on_device_lost,
             should_ignore_device=self._should_ignore_device
         )
 
@@ -268,6 +269,15 @@ class CommandHandler:
             "event": "device_found",
             "data": device.to_dict()
         }), flush=True)
+
+    def _on_device_lost(self, device_id: str):
+        """设备离线回调：结束该设备的投屏会话并通知前端移除设备"""
+        session = self.device_sessions.pop(device_id, None)
+        if session:
+            # 设备已不在线，不必再向它发 Stop
+            session.stop(notify_remote=False)
+            logger.info(f"Device lost, cast session ended: {device_id}")
+        self._emit_event("device_lost", {"id": device_id})
 
     def _should_ignore_device(self, device_udn: str) -> bool:
         """检查设备是否应该被忽略（隐藏）"""
@@ -435,15 +445,23 @@ class CommandHandler:
 
     def _stop_cast(self, params: dict) -> None:
         device_id = params.get("device_id")
-        if device_id and device_id in self.device_sessions:
-            # 停止指定设备
-            self.device_sessions[device_id].stop()
-            del self.device_sessions[device_id]
+        if device_id:
+            # 只停指定设备，不能因为没找到会话就把别的设备也停掉
+            session = self.device_sessions.pop(device_id, None)
+            sessions = [session] if session else []
         else:
             # 停止所有设备
-            for session in self.device_sessions.values():
-                session.stop()
+            sessions = list(self.device_sessions.values())
             self.device_sessions.clear()
+
+        # 先摘掉会话再通知远端：远端离线或超时不影响本地清理
+        for session in sessions:
+            try:
+                session.stop()
+            except Exception as e:
+                logger.warning(f"Stop session failed for {session.device_id}: {e}")
+
+        if not self.device_sessions:
             self.cast_state.status = "idle"
             self.cast_state.device_id = None
 

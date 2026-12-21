@@ -29,6 +29,8 @@ logger = logging.getLogger("hancast.ssdp")
 SSDP_PORT = 1900
 SSDP_ADDR = '239.255.255.250'
 SERVER_ID = 'SSDP Server'
+# 设备静默超过该秒数即做一次可达性确认：描述地址仍可达则续期，否则判定离线并移除
+DEVICE_STALE_SECONDS = 45
 
 
 class Sock:
@@ -74,6 +76,8 @@ class SSDPService:
     def __init__(self, friendly_name: str = "HanCast", port: int = 8080,
                  usn: str = None):
         self._devices: Dict[str, Device] = {}
+        # 设备最近一次被确认存在的时间（NOTIFY alive / 搜索应答 / 可达性确认）
+        self._last_seen: Dict[str, float] = {}
         self._lock = threading.Lock()
         self._running = False
 
@@ -426,6 +430,11 @@ class SSDPService:
         (host, port) = host_port
         nts = headers.get('nts', '')
 
+        # 设备主动离开（关机/退出应用/断开网络前会发 byebye）
+        if nts == 'ssdp:byebye':
+            self._handle_byebye(headers, host)
+            return
+
         # 只处理 ssdp:alive 通知（设备上线）
         if nts != 'ssdp:alive':
             return
@@ -442,6 +451,86 @@ class SSDPService:
             args=(location, host),
             daemon=True
         ).start()
+
+    def _handle_byebye(self, headers, host):
+        """设备主动离开：立即从列表移除并通知前端，不等缓存过期"""
+        usn = headers.get('usn', '')
+        udn = usn.split('::', 1)[0].strip()
+        if not udn:
+            return
+        removed = None
+        with self._lock:
+            matched_id = next(
+                (device_id for device_id, device in self._devices.items()
+                 if device_id.lower() == udn.lower() or device.udn.lower() == udn.lower()),
+                None,
+            )
+            if matched_id is not None:
+                removed = self._devices.pop(matched_id)
+                self._last_seen.pop(matched_id, None)
+        if removed:
+            logger.info(f"Device left (byebye): {removed.name} ({removed.ip})")
+            self._notify_device_lost(removed.id)
+
+    def _register_device(self, device: Device) -> bool:
+        """记录或刷新设备（活跃时间续期）；仅首次出现时返回 True 并触发发现回调"""
+        with self._lock:
+            existing = self._devices.get(device.id)
+            is_new = existing is None
+            if existing is not None:
+                # 刷新描述不能丢掉用户在本机设置的自定义名称
+                device.custom_name = existing.custom_name or device.custom_name
+                device.is_default = existing.is_default
+            self._devices[device.id] = device
+            self._last_seen[device.id] = time.time()
+        if is_new:
+            logger.debug(f"Found device: {device.name} ({device.ip})")
+            if self._on_device_found:
+                self._on_device_found(device)
+        return is_new
+
+    def _notify_device_lost(self, device_id: str) -> None:
+        if self._on_device_lost:
+            try:
+                self._on_device_lost(device_id)
+            except Exception as e:
+                logger.error(f"on_device_lost callback error: {e}")
+
+    def _expire_devices(self) -> None:
+        """清理静默设备。
+
+        SSDP 设备掉线不一定会发 byebye（断电、断网）。超过 DEVICE_STALE_SECONDS
+        没有任何存活证据时，再用描述地址做一次可达性确认，仍不可达才判定离线。
+        """
+        now = time.time()
+        with self._lock:
+            stale = [
+                (device_id, device)
+                for device_id, device in self._devices.items()
+                if now - self._last_seen.get(device_id, 0) > DEVICE_STALE_SECONDS
+            ]
+        for device_id, device in stale:
+            url = device.location or f"http://{device.ip}:{device.port}/description.xml"
+            if self._probe_alive(url):
+                with self._lock:
+                    if device_id in self._devices:
+                        self._last_seen[device_id] = time.time()
+                continue
+            with self._lock:
+                removed = self._devices.pop(device_id, None)
+                self._last_seen.pop(device_id, None)
+            if removed:
+                logger.info(f"Device offline: {removed.name} ({removed.ip})")
+                self._notify_device_lost(removed.id)
+
+    @staticmethod
+    def _probe_alive(url: str) -> bool:
+        """能否连上设备的描述地址；任何 HTTP 应答都说明主机仍在线"""
+        try:
+            requests.get(url, timeout=2)
+            return True
+        except Exception:
+            return False
 
     def _fetch_device_from_notify(self, location, ip):
         """从 NOTIFY 的 LOCATION 获取设备描述"""
@@ -467,29 +556,31 @@ class SSDPService:
                     logger.debug(f"Ignoring hidden device: {device.name} ({device.id})")
                     return
 
-                with self._lock:
-                    if device.id not in self._devices:
-                        self._devices[device.id] = device
-                        logger.debug(f"Found device via NOTIFY: {device.name} ({device.ip})")
-                        if self._on_device_found:
-                            self._on_device_found(device)
-                    else:
-                        # 更新已有设备的状态
-                        self._devices[device.id].status = "online"
+                self._register_device(device)
         except Exception as e:
             logger.debug(f"Failed to fetch device from NOTIFY: {e}")
 
     def _notify_loop(self):
-        """每 30 秒发送 NOTIFY 广播（UPnP 规范允许最大 255 秒间隔）"""
+        """每 30 秒发送 NOTIFY 广播并重新搜索活跃设备，每秒检查一次设备是否已离线。
+
+        UPnP 规范允许最大 255 秒的广播间隔，所以不能只靠 alive 通知判断在场：
+        周期搜索应答也会给设备续期，静默设备再由描述地址做可达性确认。
+        """
+        ticks = 0
         while self._running:
             try:
-                self._do_notify()
-                for _ in range(30):
-                    if not self._running:
-                        return
-                    time.sleep(1)
+                if ticks % 30 == 0:
+                    self._do_notify()
+                    # 启动时 start() 已扫描过一轮，这里只做后续周期搜索
+                    if ticks:
+                        self.scan()
+                self._expire_devices()
             except Exception as e:
                 logger.error(f"NOTIFY error: {e}")
+            ticks += 1
+            if not self._running:
+                return
+            time.sleep(1)
 
     def _do_notify(self):
         """发送 NOTIFY 广播（每个网卡每条 USN 仅发送一次）"""
@@ -692,11 +783,7 @@ class SSDPService:
                     logger.debug(f"Ignoring hidden device: {device.name} ({device.id})")
                     return
 
-                with self._lock:
-                    self._devices[device.id] = device
-                logger.debug(f"Found device: {device.name} ({device.ip})")
-                if self._on_device_found:
-                    self._on_device_found(device)
+                self._register_device(device)
         except Exception as e:
             logger.debug(f"Failed to fetch device description: {e}")
 
@@ -791,6 +878,7 @@ class SSDPService:
     def remove_device(self, device_id: str):
         with self._lock:
             self._devices.pop(device_id, None)
+            self._last_seen.pop(device_id, None)
 
     def get_usn(self) -> str:
         return self._usn

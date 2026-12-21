@@ -354,6 +354,11 @@ export const useCastStore = defineStore('cast', () => {
     loading.value = true
     try {
       await apiStopCast(deviceId)
+    } catch (err) {
+      // 远端设备可能已经离线：停止是本地必须完成的动作，
+      // 不能因为桥接报错把会话永远留在界面上
+      console.error('Failed to stop cast:', err)
+    } finally {
       if (deviceId) {
         stopSim(deviceId)
         removeSession(deviceId)
@@ -368,9 +373,6 @@ export const useCastStore = defineStore('cast', () => {
         stopPolling()
         showController.value = false
       }
-    } catch (err) {
-      console.error('Failed to stop cast:', err)
-    } finally {
       loading.value = false
     }
   }
@@ -528,6 +530,19 @@ export const useCastStore = defineStore('cast', () => {
             updateSession(targetId, { status: 'error' })
           }
           console.error('Cast error:', event.payload.message)
+        })
+      )
+
+      // 设备已离线：后端已结束该设备的投屏会话，前端同步清掉控制器
+      unlistenFns.push(
+        await listen<{ id: string }>('device_lost', (event) => {
+          const id = event.payload.id
+          if (!sessions.value[id]) return
+          removeSession(id)
+          if (activeDeviceIds.value.length === 0) {
+            stopPolling()
+            showController.value = false
+          }
         })
       )
     } catch {

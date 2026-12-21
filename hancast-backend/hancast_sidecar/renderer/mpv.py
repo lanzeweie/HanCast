@@ -1068,6 +1068,12 @@ class MPVRenderer(Renderer):
             if sys.platform.startswith('linux'):
                 mpv_path = os.path.abspath(self.path)
                 portable_config = os.path.join(os.path.dirname(mpv_path), 'portable_config')
+                # 让桌面环境把播放器窗口归到 HanCast 图标下：Wayland 读 app_id，
+                # X11 读 WM_CLASS 实例名，均对应桌面入口里的 StartupWMClass。
+                params += [
+                    '--wayland-app-id=HanCast',
+                    '--x11-name=HanCast',
+                ]
                 if os.path.isdir(portable_config):
                     params += [
                         f'--config-dir={portable_config}',

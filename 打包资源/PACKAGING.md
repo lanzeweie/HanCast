@@ -1,8 +1,8 @@
 # HanCast 打包与资源
 
-Windows 三端产物（绿色版、exe 安装版、MSIX 版）与 Linux 便携包 / RPM 统一从 `打包资源/` 产出，全部落到 `打包资源/dist/packages/`。
+Windows 三端产物（绿色版、exe 安装版、MSIX 版）与 Linux 便携包 / RPM / DEB 统一从 `打包资源/` 产出，全部落到 `打包资源/dist/packages/`。
 
-发布 GitHub Release 时，Windows 上传 `portable.zip` 与 `setup.exe`，Linux 上传 `HanCast-<ver>-linux-x64-portable.tar.gz` 与 `HanCast-<ver>-linux-x64.rpm`；`.msix` 与 `.cer` 不用上传。
+发布 GitHub Release 时，Windows 上传 `portable.zip` 与 `setup.exe`，Linux 上传 `HanCast-<ver>-linux-x64-portable.tar.gz`、`HanCast-<ver>-linux-x64.rpm` 与 `HanCast-<ver>-linux-x64.deb`；`.msix` 与 `.cer` 不用上传。DEB 面向 Ubuntu 24.04+ / Debian 13+（见下方 glibc 基线说明），发布说明须写明。
 
 > **禁止将 mpv 二进制包提交或推送到源代码仓库。** Linux 的 `打包资源/linux/mpv/*.AppImage` 只放本地，已被 `.gitignore` 忽略；规则见 4.5。
 
@@ -13,7 +13,7 @@ Windows 三端产物（绿色版、exe 安装版、MSIX 版）与 Linux 便携�
 | 脚本 | 产物 | 前置 |
 | --- | --- | --- |
 | `windows-build.ps1` | `dist\win-x64\HanCast\`（绿色包目录）<br>`HanCast-<ver>-win-x64-portable.zip`<br>`HanCast-<ver>-win-x64-setup.exe`<br>`HanCast-<ver>-win-x64.msix`（+ `.cer`） | uv、Python 3.11+（Nuitka）、Node.js / npm、Rust / cargo-tauri、Inno Setup 6、Windows SDK、根目录 `mpv\` |
-| `linux-build.sh` | `dist/linux-x64/HanCast/`（Linux 便携目录）<br>`HanCast-<ver>-linux-x64-portable.tar.gz`<br>`HanCast-<ver>-linux-x64.rpm`（`--rpm`） | uv（隔离 Python 3.13）、Nuitka、`patchelf`、`rpmbuild`、Node.js / npm、Rust / cargo、Tauri v2 Linux 开发依赖、本地放置的 `打包资源/linux/mpv/*.AppImage`（不入库）、根目录 `mpv/portable_config/` |
+| `linux-build.sh` | `dist/linux-x64/HanCast/`（Linux 便携目录）<br>`HanCast-<ver>-linux-x64-portable.tar.gz`<br>`HanCast-<ver>-linux-x64.rpm`（`--rpm`）<br>`HanCast-<ver>-linux-x64.deb`（`--deb`） | uv（隔离 Python 3.13）、Nuitka、`patchelf`、`rpmbuild`、`dpkg-deb`、Node.js / npm、Rust / cargo、Tauri v2 Linux 开发依赖、本地放置的 `打包资源/linux/mpv/*.AppImage`（不入库）、根目录 `mpv/portable_config/` |
 | `MSIX\build-msix.ps1` | `HanCast-<ver>-win-x64.msix`（+ `HanCast-test-<ver4>.cer`） | 先跑 `windows-build.ps1 -NoInstaller -NoMsix`；Windows SDK 的 makeappx / makepri / signtool |
 
 编译形态固定为**目录展开式**（Nuitka `--standalone`，非单文件自解压）：
@@ -28,6 +28,7 @@ Windows 三端产物（绿色版、exe 安装版、MSIX 版）与 Linux 便携�
 | uv + Python 3.13 | 管 `hancast-backend\.venv` 与 Nuitka | Linux 脚本强制使用 uv 管理的 Python；解释器与缓存默认放在 `~/Downloads/HanCast-uv-*`，不碰系统 Python；默认配置清华/阿里镜像 |
 | `patchelf` | Nuitka Linux standalone 必需 | 优先用系统命令；没有时可从 `~/Downloads/HanCast-tools/patchelf/usr/bin/patchelf` 自动复用隔离解包版本 |
 | `rpmbuild` | 生成 Fedora RPM 安装包 | 优先用系统 `rpmbuild`；没有时可从 `~/Downloads/HanCast-tools/rpm-build/usr/bin/rpmbuild` 自动复用隔离解包版本，不需要把 `rpm-build` 装进系统 |
+| `dpkg-deb` | 生成 Debian/Ubuntu DEB 安装包 | 优先用系统 `dpkg-deb`；没有时可从 `~/Downloads/HanCast-tools/dpkg/usr/bin/dpkg-deb` 自动复用隔离解包版本（Fedora 上 `dnf download dpkg` 后 `rpm2cpio` 解包即得），不需要把 `dpkg` 装进系统 |
 | Node.js + npm | 构建 Vue 前端（`dist/`） | `npm run build` |
 | Rust + cargo-tauri | 构建 `src-tauri\target\release\HanCast.exe` | 使用 `--no-bundle`，避免打冗余 NSIS/MSI |
 | Inno Setup 6 | 出 `setup.exe` | `winget install --id JRSoftware.InnoSetup --exact --source winget` |
@@ -56,7 +57,7 @@ cd 打包资源\MSIX
 .\build-msix.ps1 -SkipVfs
 ```
 
-### Linux 便携包与 RPM
+### Linux 便携包、RPM 与 DEB
 
 ```bash
 cd 打包资源
@@ -67,13 +68,19 @@ cd 打包资源
 ./linux-build.sh --no-portable                # 只生成 dist/linux-x64/HanCast/
 ./linux-build.sh --rpm                        # 同时生成便携 tar.gz 与 Fedora RPM
 ./linux-build.sh --rpm --no-portable          # 只生成 Fedora RPM
+./linux-build.sh --deb                        # 同时生成便携 tar.gz 与 Debian/Ubuntu DEB
+./linux-build.sh --rpm --deb --no-portable    # 只生成 RPM 与 DEB
 ```
 
-无参数且在交互终端运行时，脚本会先询问是否清理旧产物、是否重新编译 Sidecar、是否重新编译前端与 Tauri、是否生成便携包 / Fedora RPM、是否修改版本号，并在汇总确认后才开始构建；只要带任意参数，就直接按参数执行，保持适合 CI 与自动化。
+无参数且在交互终端运行时，脚本会先询问是否清理旧产物、是否重新编译 Sidecar、是否重新编译前端与 Tauri、是否生成便携包 / Fedora RPM / Debian DEB、是否修改版本号，并在汇总确认后才开始构建；只要带任意参数，就直接按参数执行，保持适合 CI 与自动化。
 
 脚本会用 `uv sync` / `uv run` 在 `hancast-backend/.venv` 中管理 Python 3.13，解释器与缓存默认固定到 `~/Downloads/HanCast-uv-python`、`~/Downloads/HanCast-uv-cache`，并设置 `UV_MANAGED_PYTHON=1`，避免复用或污染系统 Python。脚本会从仓库根目录 `mpv/portable_config/` 复制用户 mpv 配置，排除 `cache/`、`watch_later/`、`danmaku-history.json`。源配置本身不会被修改。
 
 `--rpm` 复用同一份 `dist/linux-x64/HanCast/` 组装结果生成 RPM：程序安装到 `/opt/HanCast/`，`/usr/bin/HanCast` 提供命令入口，桌面入口安装到 `/usr/share/applications/`，AppStream 元数据安装到 `/usr/share/metainfo/`（GNOME「软件」商店的「已安装」页靠它识别应用，只有 `.desktop` 不够），图标按 Fedora hicolor 主题标准尺寸（`16x16` 至 `512x512`）安装到 `/usr/share/icons/hicolor/<size>x<size>/apps/`。RPM 显式声明 `gtk3`、`webkit2gtk4.1`、`libsoup3`、`javascriptcoregtk4.1`、`libayatana-appindicator-gtk3` 运行时依赖，不依赖系统安装 mpv。
+
+`--deb` 复用同一份组装结果生成 DEB，安装布局与 RPM 完全一致（`/opt/HanCast/` + `/usr/bin/HanCast` + desktop + metainfo + hicolor 图标）。control 声明 Debian 侧运行时依赖：`libgtk-3-0t64 | libgtk-3-0`（替代依赖兼容 Ubuntu 24.04 的 t64 包改名）、`libwebkit2gtk-4.1-0`、`libsoup-3.0-0`、`libjavascriptcoregtk-4.1-0`、`libayatana-appindicator3-1`。包名为小写 `hancast`（Debian 命名规范），用 `dpkg-deb --build --root-owner-group -Zxz` 以非 root 身份打出 root:root 属主的 xz 压缩包。
+
+**glibc 基线（DEB 与便携包同样适用）**：主程序在 Fedora 上编译，实测要求 `GLIBC_2.39`（Sidecar 要求 `2.38`），因此 DEB/便携包只支持 **Ubuntu 24.04+（glibc 2.39）与 Debian 13+（2.41）**；Ubuntu 22.04（2.35）与 Debian 12（2.36）无法运行，发布说明必须写明。随包 mpv runtime 自带完整 glibc 与 `ld-linux`，不受此限制。RPM 面向 Fedora 不受影响。
 
 Linux 随包 mpv 输入固定为 `打包资源/linux/mpv/mpv-v0.42.0-anylinux-x86_64.AppImage`：
 
@@ -87,7 +94,7 @@ Linux 随包 mpv 输入固定为 `打包资源/linux/mpv/mpv-v0.42.0-anylinux-x8
 - **标题栏无法拖动**：Tauri v2 无边框窗口必须同时在 capabilities 放行 `core:window:allow-start-dragging`，并给可拖拽区域加 `data-tauri-drag-region`；标题栏容器、Logo、标题文字和设置页 header 都需要覆盖，按钮等交互控件不能误加。Linux WebKitGTK 下只写 `-webkit-app-region: drag` 不够，给标题文字写 `no-drag` 还会让整块文字区域失效。
 - **Linux 窗口是方角**：Windows 11 由 DWM 对无边框窗口自动裁切圆角；Linux 在 `decorations: false` + `transparent: true` 下不会自动裁切。启动时识别 Linux 并写入 `html[data-platform="linux"]`，只对 Linux 的 `#app` 加 `overflow: hidden` 和 `border-radius: 8px`，不要改动 Windows 的窗口样式。
 - **不要用系统 Python 管理后端**：Linux 脚本统一使用 `uv sync` / `uv run`，把解释器、缓存和虚拟环境固定在 `~/Downloads/HanCast-uv-*` 与 `hancast-backend/.venv`；不要执行 `pip install --user`，也不要往系统 Python 安装项目依赖。
-- **缺少构建工具时不要直接装系统包**：`patchelf`、`rpmbuild` 优先使用 `PATH` 中的命令，缺失时复用 `~/Downloads/HanCast-tools/...` 下的隔离解包版本；RPM 只声明运行时依赖，不把 `rpm-build` 写进安装依赖。
+- **缺少构建工具时不要直接装系统包**：`patchelf`、`rpmbuild`、`dpkg-deb` 优先使用 `PATH` 中的命令，缺失时复用 `~/Downloads/HanCast-tools/...` 下的隔离解包版本；RPM/DEB 只声明运行时依赖，不把 `rpm-build`、`dpkg` 写进安装依赖。
 - **MPV 配置复用**：复制 `mpv/portable_config/` 时排除 `cache/`、`watch_later/`、`danmaku-history.json`；`thumbfast.conf` 中 Windows 留下的 `mpv_path=mpvnet` 不修改源配置，Linux 启动时用 `--script-opts=thumbfast-mpv_path=<随包 mpv 路径>` 覆盖。
 
 ---
@@ -138,7 +145,7 @@ HanCast/
 - `renderer/mpv.py` 在 Linux 下显式传入 `--config-dir=<发布目录>/mpv/portable_config`。
 - 用户配置中的 `script-opts/thumbfast.conf` 保留了 Windows 的 `mpv_path=mpvnet`；Linux 启动时通过 `--script-opts=thumbfast-mpv_path=<实际 mpv 路径>` 覆盖，不修改源配置。
 - 发布包不携带 `portable_config/cache/`、`portable_config/watch_later/`、`portable_config/danmaku-history.json`。
-- RPM 安装后使用同一套目录结构，但根目录固定为 `/opt/HanCast/`；`/usr/bin/HanCast` 只是转交到该目录的启动脚本。
+- RPM/DEB 安装后使用同一套目录结构，但根目录固定为 `/opt/HanCast/`；`/usr/bin/HanCast` 只是转交到该目录的启动脚本。
 - **禁止入库规则**：`mpv` 二进制包（`mpv-*.AppImage`、`mpv` / `mpv.exe`、解包后的 `runtime/` 等）属于外部依赖，严禁 `git add`、提交或推送到源代码仓库；仓库只保留下载地址、SHA-256 与构建脚本，发布产物只通过 `打包资源/dist/packages/` 产出。
 
 ### 4.6 图标目录统一
@@ -186,6 +193,7 @@ HanCast/
 3. 运行 `./HanCast`，主界面和托盘正常；确认 `mpv/portable_config/` 中的配置生效，且不包含 `cache/`、`watch_later/`、`danmaku-history.json`。
 4. 局域网发现与投屏播放一个媒体文件，确认随包 mpv 被拉起，`thumbfast` 不再寻找 `mpvnet`。
 5. 用 `rpm -qip` / `rpm -qpR` 核对 RPM 元数据；`sudo dnf install ./HanCast-<ver>-linux-x64.rpm` 后确认 `/opt/HanCast/`、`/usr/bin/HanCast`、桌面入口和图标正常，启动与投屏正常；重启 GNOME「软件」（`gnome-software --quit` 后重新打开）确认「已安装」页能列出 HanCast。
+6. 用 `dpkg-deb -I` / `dpkg-deb -c` 核对 DEB 元数据与文件清单（可在 Fedora 上完成）；真机安装验证需要 Ubuntu 24.04+ / Debian 13+ 环境：`sudo apt install ./HanCast-<ver>-linux-x64.deb` 后确认 `/opt/HanCast/`、`/usr/bin/HanCast`、桌面入口和图标正常，启动与投屏正常。
 
 ---
 
@@ -194,7 +202,7 @@ HanCast/
 | 路径 | 内容 | 是否进最小备份 |
 | --- | --- | --- |
 | `windows-build.ps1` | Windows 全量三端打包主入口 | 是 |
-| `linux-build.sh` | Linux x64 便携包 / RPM 打包主入口 | 是 |
+| `linux-build.sh` | Linux x64 便携包 / RPM / DEB 打包主入口 | 是 |
 | `PACKAGING.md` | 本文档 | 是 |
 | `windows\` | `HanCast.iss` + `languages\ChineseSimplified.isl` | 是 |
 | `linux\` | `com.hancast.HanCast.desktop`、`com.hancast.HanCast.metainfo.xml`（`@VERSION@`/`@DATE@` 构建时注入） | 是 |

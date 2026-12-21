@@ -5,6 +5,7 @@
 #   打包资源/dist/linux-x64/HanCast/
 #   打包资源/dist/packages/HanCast-<version>-linux-x64-portable.tar.gz
 #   打包资源/dist/packages/HanCast-<version>-linux-x64.rpm（--rpm）
+#   打包资源/dist/packages/HanCast-<version>-linux-x64.deb（--deb）
 #
 # 说明:
 #   - 无参数且在交互终端运行时先询问构建选项；带参数时直接执行，适合自动化
@@ -51,6 +52,7 @@ SKIP_SIDECAR=0
 SKIP_TAURI=0
 NO_PORTABLE=0
 BUILD_RPM=0
+BUILD_DEB=0
 VERSION=""
 TEMP_DIR=""
 
@@ -62,13 +64,14 @@ usage() {
   无参数且在交互终端运行时进入询问模式；带任意参数时直接执行。
 
 选项:
-  --clean              清理 Linux 构建目录、便携包与 RPM 包
+  --clean              清理 Linux 构建目录、便携包、RPM 与 DEB 包
   --version X.Y.Z      通过 scripts/sync-version.cjs 同步版本号后构建
   --skip-deps          跳过 uv sync 与 npm 依赖安装
   --skip-sidecar       复用 src-tauri/hancast-sidecar 中已有 Sidecar
   --skip-tauri         复用 src-tauri/target/release/HanCast
   --no-portable        不生成便携 tar.gz
   --rpm                额外生成 Fedora RPM 安装包（别名: rpm）
+  --deb                额外生成 Debian/Ubuntu DEB 安装包（别名: deb）
   -h, --help           显示本帮助
 EOF
 }
@@ -147,6 +150,9 @@ while (($# > 0)); do
         --rpm|rpm)
             BUILD_RPM=1
             ;;
+        --deb|deb)
+            BUILD_DEB=1
+            ;;
         -h|--help)
             usage
             exit 0
@@ -212,6 +218,9 @@ if (( INTERACTIVE )); then
     if ask_yes_no '生成 Fedora RPM 安装包？' n; then
         BUILD_RPM=1
     fi
+    if ask_yes_no '生成 Debian/Ubuntu DEB 安装包？' n; then
+        BUILD_DEB=1
+    fi
 
     printf '\n  当前版本: %s\n' "$VERSION"
     read -r -p '  输入新版本号（同步写回全部源码，直接回车保持不变）: ' version_input \
@@ -227,6 +236,7 @@ if (( INTERACTIVE )); then
     printf '  重新编译前端与 Tauri:  %s\n' "$(format_yn "$(( 1 - SKIP_TAURI ))")"
     printf '  便携包 tar.gz:         %s\n' "$(format_yn "$(( 1 - NO_PORTABLE ))")"
     printf '  Fedora RPM:            %s\n' "$(format_yn "$BUILD_RPM")"
+    printf '  Debian/Ubuntu DEB:     %s\n' "$(format_yn "$BUILD_DEB")"
     printf '  版本号:                %s\n\n' "$VERSION"
 
     if ! ask_yes_no '确认开始构建？' y; then
@@ -248,6 +258,16 @@ if (( BUILD_RPM )); then
     require_cmd rpmbuild
     require_cmd rpm
     rpmbuild_prefix="$(cd -- "$(dirname -- "$(command -v rpmbuild)")/.." && pwd)"
+fi
+
+if (( BUILD_DEB )); then
+    if ! have_cmd dpkg-deb; then
+        local_dpkg_dir="$HOME/Downloads/HanCast-tools/dpkg/usr/bin"
+        if [[ -x "$local_dpkg_dir/dpkg-deb" ]]; then
+            export PATH="$local_dpkg_dir:$PATH"
+        fi
+    fi
+    require_cmd dpkg-deb
 fi
 
 if (( ! SKIP_SIDECAR )); then
@@ -300,9 +320,10 @@ if (( CLEAN )); then
     rm -rf -- "$LINUX_DIST_DIR"
     if [[ -d "$PACKAGES_DIR" ]]; then
         find "$PACKAGES_DIR" -maxdepth 1 -type f \
-            \( -name 'HanCast-*-linux-x64-portable.tar.gz' -o -name 'HanCast-*-linux-x64.rpm' \) -delete
+            \( -name 'HanCast-*-linux-x64-portable.tar.gz' -o -name 'HanCast-*-linux-x64.rpm' \
+              -o -name 'HanCast-*-linux-x64.deb' \) -delete
     fi
-    ok "已清理 Linux 构建目录、便携包与 RPM 包"
+    ok "已清理 Linux 构建目录、便携包、RPM 与 DEB 包"
 fi
 
 if (( ! SKIP_SIDECAR && ! SKIP_DEPS )); then
@@ -536,6 +557,56 @@ EOF
     ok "RPM 包: $rpm_file"
 fi
 
+if (( BUILD_DEB )); then
+    step "生成 Debian/Ubuntu DEB 安装包"
+
+    deb_root="$TEMP_DIR/deb"
+    mkdir -p "$deb_root/DEBIAN" "$deb_root/opt/HanCast" "$deb_root/usr/bin" \
+        "$deb_root/usr/share/applications" "$deb_root/usr/share/metainfo"
+
+    cp -a "$STAGE_DIR"/. "$deb_root/opt/HanCast/"
+    printf '#!/bin/sh\nexec /opt/HanCast/HanCast "$@"\n' > "$deb_root/usr/bin/HanCast"
+    chmod 0755 "$deb_root/usr/bin/HanCast"
+    install -m 0644 "$deb_root/opt/HanCast/com.hancast.HanCast.desktop" \
+        "$deb_root/usr/share/applications/com.hancast.HanCast.desktop"
+    install -m 0644 "$deb_root/opt/HanCast/com.hancast.HanCast.metainfo.xml" \
+        "$deb_root/usr/share/metainfo/com.hancast.HanCast.metainfo.xml"
+    for size in "${ICON_SIZES[@]}"; do
+        install -d "$deb_root/usr/share/icons/hicolor/${size}x${size}/apps"
+        install -m 0644 "$deb_root/opt/HanCast/icons/HanCast-${size}.png" \
+            "$deb_root/usr/share/icons/hicolor/${size}x${size}/apps/HanCast.png"
+    done
+
+    # 目标发行版：Ubuntu 24.04+ / Debian 13+（主程序要求 GLIBC_2.39）。
+    # libgtk-3-0t64 | libgtk-3-0 兼容 Ubuntu 24.04 的 t64 包改名。
+    deb_installed_size="$(du -sk "$deb_root/opt" "$deb_root/usr" | awk '{s+=$1} END {print s}')"
+    cat > "$deb_root/DEBIAN/control" <<EOF
+Package: hancast
+Version: $VERSION
+Architecture: amd64
+Maintainer: HanCast <lanzeweie@foxmail.com>
+Installed-Size: $deb_installed_size
+Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libsoup-3.0-0, libjavascriptcoregtk-4.1-0, libayatana-appindicator3-1
+Section: video
+Priority: optional
+Homepage: https://github.com/lanzeweie/HanCast
+Description: 跨平台无线投屏与接收端应用
+ HanCast 是一款开源跨平台无线投屏与接收端应用。
+ 它可以将本地视频、音频、图片或网络链接一键投屏到智能电视等 DLNA 设备，
+ 也可以让电脑作为 DLNA 接收端，接收手机 App 的投屏请求。
+ .
+ 主要功能：发送投屏（本地文件、HTTP/HTTPS 直链、B 站链接）、
+ 接收投屏（内置 MPV 播放器）、实时预览与控制、新设备确认与信任管理。
+EOF
+
+    mkdir -p "$PACKAGES_DIR"
+    deb_file="$PACKAGES_DIR/HanCast-$VERSION-linux-x64.deb"
+    rm -f -- "$deb_file"
+    dpkg-deb --build --root-owner-group -Zxz "$deb_root" "$deb_file"
+    dpkg-deb --info "$deb_file" >/dev/null || die "DEB 元数据校验失败: $deb_file"
+    ok "DEB 包: $deb_file"
+fi
+
 printf '\nLinux 构建完成。\n'
 printf '发布目录: %s\n' "$STAGE_DIR"
 if (( ! NO_PORTABLE )); then
@@ -543,4 +614,7 @@ if (( ! NO_PORTABLE )); then
 fi
 if (( BUILD_RPM )); then
     printf 'RPM 包:   %s\n' "$PACKAGES_DIR/HanCast-$VERSION-linux-x64.rpm"
+fi
+if (( BUILD_DEB )); then
+    printf 'DEB 包:   %s\n' "$PACKAGES_DIR/HanCast-$VERSION-linux-x64.deb"
 fi
